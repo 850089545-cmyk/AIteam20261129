@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""AI team task poll - plan A.
+
+CHECK ONLY. This script never executes a task, never calls any AI or paid API,
+never deletes files, and never changes repository settings or permissions.
+It scans tasks/*.md and writes a queue for the WorkBuddy hourly automation.
+
+Safety rules (from issue #5 / approved plan A):
+  * owner must be exactly "WorkBuddy"
+  * status must be exactly "待办" or "待执行"
+  * files present in the enablement baseline are historical and excluded by default
+  * nothing assigned to Grok / DeepSeek / Muse is ever queued
+  * sensitive keywords park the task in "blocked" for human approval
+  * failures are recorded once, never retried, and pause after 3 in a row
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+OWNER_ALLOWED = "WorkBuddy"
+STATUS_ALLOWED = ("待办", "待执行")
+EXCLUDED_OWNERS = ("Grok", "DeepSeek", "Muse")
+OWNER_FIELDS = ("负责人", "Owner", "Assignee")
+STATUS_FIELDS = ("任务状态", "状态", "Status")
+
+SENSITIVE_RE = re.compile(
+    r"付费|采购|购买|付款|支付|部署|发布|删除|权限|密钥|"
+    r"API\s*Key|对外发送|发信|上架|外部操作|上传客户|商业秘密",
+    re.IGNORECASE,
+)
+OPT_IN_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?(?:\*\*)?自动执行(?:\*\*)?\s*[:：]\s*允许\s*$",
+    re.MULTILINE,
+)
+
+STATE_DIR = "automation/state"
+MAX_CONSECUTIVE_FAILURES = 3
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_field(content: str, names: tuple[str, ...]) -> str:
+    for name in names:
+        pattern = re.compile(
+            r"^\s*(?:[-*]\s*)?(?:\*\*)?" + re.escape(name)
+            + r"(?:\*\*)?\s*[:：]\s*(.+)$",
+            re.IGNORECASE | re.MULTILINE,
+        )
+        match = pattern.search(content)
+        if match:
+            return match.group(1).replace("**", "").strip()
+    return ""
+
+
+def git_blob_sha(text: str) -> str:
+    """Git blob SHA-1 - identical to the sha returned by the GitHub Contents API."""
+    data = text.encode("utf-8")
+    header = b"blob " + str(len(data)).encode("ascii") + b"\x00"
+    return hashlib.sha1(header + data).hexdigest()
+
+
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def claim(expect_sha: str, current_sha: str) -> bool:
+    """Compare-and-swap gate used by the WorkBuddy consumer before marking 进行中."""
+    return bool(expect_sha) and expect_sha == current_sha
+
+
+def scan(root: Path) -> dict:
+    tasks_dir = root / "tasks"
+    state_dir = root / STATE_DIR
+    baseline = load_json(state_dir / "baseline.json", {"files": []})
+    processed = load_json(state_dir / "processed.json", {"items": []})
+
+    historical = {
+        str(item.get("path")): str(item.get("blob_sha", ""))
+        for item in baseline.get("files", [])
+    }
+    done = {
+        (str(item.get("path")), str(item.get("blob_sha")))
+        for item in processed.get("items", [])
+    }
+
+    items, blocked, skipped = [], [], []
+
+    if not tasks_dir.is_dir():
+        raise FileNotFoundError("tasks/ directory is missing")
+
+    for path in sorted(tasks_dir.glob("*.md")):
+        rel = path.relative_to(root).as_posix()
+        if path.name.lower() == "readme.md":
+            skipped.append({"path": rel, "reason": "readme_not_a_task"})
+            continue
+
+        text = path.read_text(encoding="utf-8")
+        sha = git_blob_sha(text)
+        owner = read_field(text, OWNER_FIELDS)
+        status = read_field(text, STATUS_FIELDS)
+
+        if owner != OWNER_ALLOWED:
+            skipped.append({"path": rel, "reason": "owner_not_workbuddy", "owner": owner})
+            continue
+        if any(name.lower() in owner.lower() for name in EXCLUDED_OWNERS):
+            skipped.append({"path": rel, "reason": "excluded_owner"})
+            continue
+        if status not in STATUS_ALLOWED:
+            skipped.append({"path": rel, "reason": "status_not_pending", "status": status})
+            continue
+        if rel in historical and not OPT_IN_RE.search(text):
+            skipped.append({"path": rel, "reason": "historical_baseline"})
+            continue
+        if (rel, sha) in done:
+            skipped.append({"path": rel, "reason": "already_processed"})
+            continue
+
+        entry = {
+            "path": rel,
+            "blob_sha": sha,
+            "owner": owner,
+            "status": status,
+            "detected_at": now_iso(),
+        }
+        if SENSITIVE_RE.search(text):
+            blocked.append({**entry, "reason": "needs_human_approval"})
+        else:
+            items.append(entry)
+
+    return {"items": items, "blocked": blocked, "skipped": skipped}
+
+
+def record_failure(root: Path, message: str) -> dict:
+    state_dir = root / STATE_DIR
+    state_dir.mkdir(parents=True, exist_ok=True)
+    errors = state_dir / "errors.md"
+    with errors.open("a", encoding="utf-8") as handle:
+        handle.write(f"- {now_iso()} | {message}\n")
+
+    health = load_json(
+        state_dir / "health.json",
+        {"consecutive_failures": 0, "paused": False,
+         "max_consecutive_failures": MAX_CONSECUTIVE_FAILURES},
+    )
+    count = int(health.get("consecutive_failures", 0)) + 1
+    health["consecutive_failures"] = count
+    health["last_failure_at"] = now_iso()
+    health["last_error"] = message
+    if count >= MAX_CONSECUTIVE_FAILURES:
+        health["paused"] = True
+    write_json(state_dir / "health.json", health)
+    return health
+
+
+def clear_failures(root: Path) -> bool:
+    state_dir = root / STATE_DIR
+    health_path = state_dir / "health.json"
+    if not health_path.exists():
+        return False
+    health = load_json(health_path, {})
+    if int(health.get("consecutive_failures", 0)) == 0:
+        return False
+    health["consecutive_failures"] = 0
+    health["recovered_at"] = now_iso()
+    write_json(health_path, health)
+    return True
+
+
+def emit_output(changed: bool) -> None:
+    target = os.environ.get("GITHUB_OUTPUT")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(f"changed={'true' if changed else 'false'}\n")
+
+
+def run(root: Path, dry_run: bool, expect_revision: int | None) -> int:
+    state_dir = root / STATE_DIR
+    health = load_json(state_dir / "health.json", {"paused": False})
+    if health.get("paused"):
+        print("PAUSED: consecutive failure limit reached; no scan performed.")
+        emit_output(False)
+        return 0
+
+    try:
+        result = scan(root)
+    except Exception as exc:  # no retry: record once and stop
+        state = record_failure(root, f"scan failed: {type(exc).__name__}: {exc}")
+        print(f"FAILED: {exc}", file=sys.stderr)
+        print(f"consecutive_failures={state['consecutive_failures']} paused={state['paused']}")
+        emit_output(False)
+        return 1
+
+    queue_path = state_dir / "queue.json"
+    old = load_json(
+        queue_path,
+        {"version": 0, "generated_at": "", "items": [], "blocked": []},
+    )
+    revision = int(old.get("version", 0))
+    if expect_revision is not None and expect_revision != revision:
+        print(
+            f"CONFLICT: queue revision {revision} != expected {expect_revision}; "
+            "another writer won, giving up this round (no retry)."
+        )
+        emit_output(False)
+        return 2
+
+    same_payload = (
+        old.get("items", []) == result["items"]
+        and old.get("blocked", []) == result["blocked"]
+    )
+
+    if dry_run:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(f"\nDRY-RUN: no files written. payload_unchanged={same_payload}")
+        emit_output(False)
+        return 0
+
+    changed = False
+    if not same_payload:
+        write_json(queue_path, {
+            "version": revision + 1,
+            "generated_at": now_iso(),
+            "items": result["items"],
+            "blocked": result["blocked"],
+            "policy": {
+                "owner": OWNER_ALLOWED,
+                "status": list(STATUS_ALLOWED),
+                "historical_default": "excluded",
+                "consumer": "WorkBuddy hourly automation",
+                "terminal_status": "待审核",
+            },
+        })
+        changed = True
+    if clear_failures(root):
+        changed = True
+
+    print(
+        f"scan: queued={len(result['items'])} blocked={len(result['blocked'])} "
+        f"skipped={len(result['skipped'])} changed={changed}"
+    )
+    for item in result["skipped"]:
+        print(f"  skip {item['path']}: {item['reason']}")
+    emit_output(changed)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=".", help="repository root")
+    parser.add_argument("--dry-run", action="store_true", help="scan only, write nothing")
+    parser.add_argument(
+        "--expect-revision", type=int, default=None,
+        help="CAS guard: abort if the queue revision changed",
+    )
+    args = parser.parse_args()
+    return run(Path(args.root).resolve(), args.dry_run, args.expect_revision)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
