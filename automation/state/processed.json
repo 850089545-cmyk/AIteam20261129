@@ -1,5 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "policy": "One entry per executed (path, blob_sha). Written by the WorkBuddy hourly automation AFTER a successful result commit. The poll script skips any pair already present here.",
-  "items": []
+  "items": [
+    {
+      "path": "tasks/zz-selftest-e2e.md",
+      "blob_sha": "1ba104f554b3e2fd7631a99252e60742e7100a9c"
+    }
+  ]
 }
