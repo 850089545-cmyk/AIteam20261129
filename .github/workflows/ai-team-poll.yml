@@ -69,3 +69,23 @@ jobs:
             git commit -m "chore(auto): refresh AI team task queue"
             git push
           fi
+      # A failing poll exits 1, so every default step above is skipped and the
+      # health/error writes would die with the runner. That made the 3-strike
+      # breaker and errors.md permanently unverifiable in production. This step
+      # runs on failure and commits only automation/state/.
+      - name: Persist failure state (breaker + error log)
+        if: failure()
+        run: |
+          if [ ! -d automation/state ]; then
+            echo "automation/state not present; nothing to persist"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add automation/state
+          if git diff --cached --quiet; then
+            echo "no failure state to persist"
+            exit 0
+          fi
+          git commit -m "chore(auto): record poll failure state (breaker + errors.md)"
+          git push || { git pull --rebase --no-edit && git push; }
