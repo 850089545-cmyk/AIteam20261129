@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "policy": "One entry per executed (path, blob_sha). Written by the WorkBuddy hourly automation AFTER a successful result commit. The poll script skips any pair already present here.",
+  "items": []
+}

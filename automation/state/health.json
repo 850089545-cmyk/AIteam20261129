@@ -1,0 +1,6 @@
+{
+  "consecutive_failures": 0,
+  "paused": false,
+  "max_consecutive_failures": 3,
+  "policy": "A failed poll is recorded once in errors.md and never retried in the same run. After 3 consecutive failures paused becomes true and all scans stop until a human resets this file."
+}

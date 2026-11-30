@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "generated_at": "",
+  "items": [],
+  "blocked": [],
+  "policy": {
+    "owner": "WorkBuddy",
+    "status": ["待办", "待执行"],
+    "historical_default": "excluded",
+    "consumer": "WorkBuddy hourly automation",
+    "terminal_status": "待审核"
+  }
+}

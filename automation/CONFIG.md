@@ -1,0 +1,71 @@
+# 方案 A 配置说明（AI 团队双层定时调度）
+
+授权依据：Issue #5（2026-11-30，仓库所有者批准）。本文件只描述配置，不代替验证记录；实际部署与测试结果见 `automation/DEPLOYMENT_REPORT.md`。
+
+## 1. 双层节拍
+
+| 层 | 频率 | 位置 | 职责 |
+|---|---|---|---|
+| 检查层 | 每 10 分钟 | GitHub Actions `ai-team-poll.yml`，cron `3,13,23,33,43,53 * * * *`（UTC，避开整点） | 只读扫描 `tasks/`，把符合条件的任务写入 `automation/state/queue.json`；**从不执行任务** |
+| 执行层 | 每小时 | WorkBuddy 自身自动化（`FREQ=HOURLY;INTERVAL=1`） | 消费队列，真正执行任务，把结果写入 `results/` 并更新状态 |
+
+GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；只在默认分支运行；高负载时可能延迟甚至丢弃排队作业；公开仓库 60 天无活动会自动禁用。因此 10 分钟是计划节拍，不是硬实时保证。cron 为 UTC 时间。
+
+## 2. 执行范围（全部满足才入队）
+
+1. 路径为 `tasks/*.md`，且文件名不是 `README.md`
+2. 字段 `负责人` **严格等于** `WorkBuddy`；只解析 `负责人` / `Owner` / `Assignee`，**不解析** `执行者` / `文件整理与提交`（避免把 Grok 的任务误判成 WorkBuddy 的）
+3. 字段 `状态` **严格属于** `待办` / `待执行`；`待 Grok 执行`、`进行中`、`待审核`、`已完成` 一律排除
+4. 不在启用基线中（或已显式 opt-in），且 `(path, blob_sha)` 不在已处理台账中
+
+分配给 `Grok` / `DeepSeek` / `Muse` 的任务永不入队（白名单机制，不是黑名单）。
+
+## 3. 历史任务与新增任务
+
+- `automation/state/baseline.json`：启用瞬间从 GitHub Contents API 只读采集的 `tasks/` 快照，记录每个文件的 `path` 与 `blob_sha`。基线内文件永久视为历史任务，**默认永不自动执行**，即使内容被编辑也一样。
+- 新增任务 = 基线中不存在的文件，且通过第 2 节四项筛选。
+- 确需重跑历史任务时，必须由人显式把状态改成 `待办`/`待执行`，**并**在文件中加入一行 `自动执行: 允许`。两个条件缺一不可。
+- `automation/state/processed.json`：记录每次成功执行的 `(path, blob_sha)`。相同组合直接跳过，这是防重复的第二道闸。
+- `scripts/ai_team_poll.py` 用 git blob SHA-1 算法本地计算文件指纹，与 GitHub Contents API 的 `sha` 同一算法，因此无需联网即可完成基线/台账比对。
+
+## 4. 重复任务防护与并发锁
+
+- 执行前：WorkBuddy 消费端先用 `get_file_contents` 取当前 blob `sha`，再用 `create_or_update_file` 带该 `sha` 把状态改为 `进行中`。SHA 不匹配（HTTP 409）说明已有实例在处理，**立即放弃本轮，不重试**。
+- `claim(expect_sha, current_sha)` 是该 CAS 的判定函数，离线模拟测试覆盖。
+- 队列写入用 `version` 做 CAS：`--expect-revision` 与当前版本不符即放弃本轮。
+- 队列内容未变化时不写文件、不产生提交（幂等）。
+- Actions 侧 `concurrency: ai-team-poll` 且 `cancel-in-progress: false`，避免两个检查实例互相打断。
+- 「进行中」超过 30 分钟未收敛的任务标为 `阻塞-需人工介入`，不自动重跑。
+
+## 5. 状态机与结果落盘
+
+`待办 / 待执行` → `进行中` → `待审核` →（人工验收）→ `已完成`
+
+- 结果写入 `results/<任务ID>-<UTC时间戳>.md`，**只新增不覆盖**，附证据链接与 commit 链接。
+- 自动化的终点是 `待审核`，**不直接标 `已完成`**：遵循 `tasks/README.md`「未验证的连接或自动化不得标记为已完成」。
+- 成功后把 `(path, blob_sha)` 追加到 `processed.json`，并从队列移除。
+
+## 6. 失败处理
+
+- 单次运行内**不重试**。失败追加一行到 `automation/state/errors.md`（只追加，不删除），含 UTC 时间与错误原因；任务状态置 `失败（原因）`；`(path, sha)` 记入台账防止反复触发。
+- `automation/state/health.json` 累计连续失败次数，达到 3 次置 `paused=true`，之后所有扫描直接跳过，需人工确认后恢复。
+- 命中敏感词（付费/采购/付款/部署/发布/删除/权限/密钥/API Key/对外发送/发信/上架等）的任务进入队列的 `blocked`，**不执行**，状态建议置 `待人工确认`，暂停等待人工批准。
+
+## 7. 权限限制（硬边界）
+
+允许：
+- 写入 `tasks/*.md` 的状态字段、`results/*.md`（新增）、`automation/state/*`（基线/台账/队列/健康/错误）
+- 在仓库内追加 Issue 评论作为留痕
+- Actions 作业级 GITHUB_TOKEN 权限：检查作业 `contents: read`；排队作业 `contents: write`（最小集）
+
+禁止：
+- 删除任何文件或任何 Git 删除类型变更
+- 修改 `.github/workflows/`（防自我提权）—— 初始配置由本次经授权的 PR 一次性创建，之后自动化不得改动
+- 调用付费 API、采购、支付、部署、发布、上架
+- 修改仓库设置、协作权限、分支保护、Secrets
+- 对外发信、向外部系统发送数据、使用或写入任何密钥
+- 执行分配给其他 AI 的任务、重跑历史任务
+
+## 8. 验证状态声明
+
+离线模拟测试只能证明脚本逻辑正确，**不能证明 GitHub Actions 已按 schedule 实际运行，也不能证明 WorkBuddy 自动化已实际触发**。只有 PR 合并到默认分支并出现真实 Actions run、以及自动化产生真实运行记录之后，相应机制才算验证通过。当前验证结论以 `automation/DEPLOYMENT_REPORT.md` 为准，未验证项一律标注为「部分启用 / 未验证」。
