@@ -2,6 +2,7 @@
 
 - 生成时间：2026-11-30 03:42 UTC（北京时间 11:42）
 - **补充修订：2026-11-30 04:04 UTC（北京时间 12:04）**，见第 8 节「重复扫描幂等修复」。第 1–7 节保留初始部署时点的原始记录，未追溯改写。
+- **补充修订：2026-11-30 04:53 UTC（北京时间 12:53）**，见第 9 节「生产者 / 消费者并发测试」。第 1–8 节同样不追溯改写。
 - 授权依据：Issue #5（2026-11-30，仓库所有者批准方案 A 及其安全限制）
 - 配置说明：`automation/CONFIG.md`
 - **总体结论：部分启用。** 配置已通过 PR 提交并经真实 Actions 运行验证，但定时调度与自动化首轮执行尚未发生，不得标记为已通过。
@@ -137,3 +138,68 @@ Pull Request：**https://github.com/850089545-cmyk/AIteam20261129/pull/6**（bas
 本次修订只改 `scripts/ai_team_poll.py`、`scripts/ai_team_poll_test.py` 与两份文档；**未修改 `.github/workflows/`、未改筛选/权限/失败处理规则、未合并 PR、未改 `main`、未删除任何文件、未创建令牌或密钥**。
 
 第 5 节的未验证项全部保持原状：`schedule` 定时触发、`queue` 作业写队列、WorkBuddy 自动化首次实际执行、端到端任务执行，仍为**未验证**；总体结论仍是**部分启用**。
+
+## 9. 补充修订：生产者 / 消费者并发测试（2026-11-30 04:53 UTC）
+
+### 9.1 本轮要验证的问题
+
+用户要求「队列生产者与消费者并发测试，重点验证任务领取、状态变更和队列更新互不覆盖」。核对第 8 节后的分支状态，发现一个真实缺口：
+
+- `queue.json` 只有 `version` / `items` / `blocked`，**没有记录「谁领了哪个任务」的落盘位置**。`claim()` 只是布尔判定函数，领取结果不写回队列。
+- 生产者 `run()` 用 `write_json()` **全量重写**队列。若消费者同时写入领取信息，生产者下一轮扫描会把该信息整段抹掉；反过来，消费者若基于旧队列快照写回，也会把生产者新入队的任务抹掉（丢失更新）。
+- 领取与改状态之间存在窗口：任务文件此时仍是 `待办`，生产者重扫会把它重新放进 `items`，第二个消费者可能重复领取同一任务。
+
+因此本轮先补齐最小必要的并发协议，再用真实线程并发测试验证它，而不是只跑一次串行的「看起来没问题」的演示。
+
+### 9.2 代码修订（2 个脚本 + 2 份文档）
+
+| 新增 | 作用 |
+|---|---|
+| `set_status(text, status)` | 纯文本变换，只替换状态字段；消费者在 CAS 写入前生成新内容 |
+| `active_claims(queue)` | 领取列表快照 |
+| `claim_task(queue, path, blob_sha, worker)` | 消费者领取：任务仍在 `items`、`blob_sha` 匹配、未被他人领取才成功；返回**新**队列（version +1），不修改入参 |
+| `complete_task(...)` | 只允许领取者本人清除自己的 claim |
+| `preserve_claims(previous, result)` | 生产者合并：保留 `claims`，把已领取任务从 `items`/`blocked` 移出并记 `claimed_in_progress` |
+
+`run()` 相应改动：CAS revision 检查之后调用 `preserve_claims()`；payload 比较纳入 `claims`；写队列时带上 `claims` 字段。**筛选条件、状态机、敏感词、失败熔断、dry-run 零写入、`detected_at` 稳定化全部保持原样**，21 项旧测试无一项改动、无一项失败。
+
+### 9.3 并发测试设计
+
+`SharedRepo` 在真实临时目录上模拟 GitHub Contents API 的乐观并发：每次写入必须提交它读到的 git blob sha，sha 过期抛 `Conflict`（等价 HTTP 409）且**不写任何字节**；短锁只覆盖单次读 / 单次比较写入，快照在写入临界区之外读取，因此线程确实交错、冲突确实发生。
+
+- 生产者调用**真实的 `poll.run()`**，用 `--expect-revision` 做队列 CAS。
+- 消费者调用 `claim_task()` 领取、`set_status()` + blob sha CAS 改状态、`append_ledger()` 写台账。
+- 用 `threading.Barrier` 分「同时读快照 → 同时写」两阶段，制造确定性的真实竞态；另有多轮混合竞争用例。
+
+新增 9 项测试（21 → **30 项**）：
+
+| 用例 | 验证点 |
+|---|---|
+| `test_set_status_changes_only_the_status_line` | 状态变更只改状态行，正文与行数不变，blob sha 变化 |
+| `test_claim_task_is_pure_exclusive_and_version_safe` | 领取不修改入参、version +1、重复领取 / 过期 sha / 不存在任务均拒绝、他人不能清 claim |
+| `test_producer_preserve_claims_keeps_new_tasks_and_inflight_claim` | 生产者合并后新任务入队 + 旧 claim 保留 + 已领取任务被移出 |
+| `test_concurrent_consumers_only_one_wins_the_claim` | **3 个真实线程读同一快照后争抢同一任务**：恰好 1 个成功、2 个 409，version 只 +1，`items` 一字未变 |
+| `test_producer_scan_never_overwrites_an_inflight_claim` | 生产者持过期 revision 放弃且队列字节不变；状态改为「进行中」+ 新增任务后，生产者收敛轮保留 claim、加入新任务；再扫一轮仍 `changed=false` |
+| `test_stale_blob_sha_blocks_status_overwrite` | 第二个消费者持过期 blob sha 改状态被拒，任务文件与其他任务文件字节均不被覆盖 |
+| `test_mixed_concurrent_rounds_preserve_all_invariants` | 多轮竞争：无丢失更新、无重复领取、每次成功写入 version 恰好 +1、transition 数 == 最终 version |
+| `test_concurrent_processed_ledger_writes_do_not_lose_entries` | 台账并发追加，冲突方下一轮补写后两条记录都在 |
+| `test_concurrency_never_deletes_files` | 并发路径只新增文件，无任何删除 |
+
+### 9.4 验证结果
+
+| 项目 | 结果 |
+|---|---|
+| 本地全套离线 + 并发测试（Python 3.13） | **30/30 通过**（0.50s） |
+| **反向对照**：把 `preserve_claims` 临时替换成「丢弃 claims」以模拟修订前行为 | `test_producer_scan_never_overwrites_an_inflight_claim` 与 `test_mixed_concurrent_rounds_preserve_all_invariants` **2 项失败** → 证明新测试确实能抓到「生产者覆盖消费者领取」的缺陷，不是空跑 |
+| 真实 3 个任务文件 dry-run 回归 | `items=[]`、`blocked=[]`、`claims=[]`，跳过原因仍为 Grok 任务 / 无负责人字段 / README，**历史任务 0 入队** |
+| 21 项旧用例 | 全部通过，幂等与 `detected_at` 稳定化未被破坏 |
+| GitHub Actions `verify` 作业 | 本轮提交触发的 PR #6 检查，结果见 PR 评论 |
+
+关键并发结论：**领取、状态变更、队列更新三者在真实线程竞态下互不覆盖**；所有冲突方放弃本轮、不重试，由下一调度周期用新快照收敛；没有任何一次成功写入被后续写入静默丢弃。
+
+### 9.5 安全边界与未验证项
+
+- 本轮只改 `scripts/ai_team_poll.py`、`scripts/ai_team_poll_test.py`、`automation/CONFIG.md`、`automation/DEPLOYMENT_REPORT.md`；**未改 `.github/workflows/`、未改筛选 / 权限 / 失败处理规则、未合并 PR、未改 `main`、未删除任何文件、未创建令牌或密钥、未调用付费 API、未对外发送**。
+- 并发测试是**离线仿真**：用真实线程和 git blob sha 模拟 GitHub 409，但没有对 GitHub API 发起真实并发写入。第 5 节「GitHub API 层 `create_or_update_file` 带 sha 的 409 行为」仍为**未实测**。
+- 第 5 节其余未验证项全部保持原状：`schedule` 定时触发、`queue` 作业写队列 + 自动提交、WorkBuddy 自动化首次实际执行、端到端任务执行，仍为**未验证**。
+- **总体结论仍是「部分启用」**，不得因并发测试通过而标为已上线。本轮并发验证只是逻辑层证据，等待用户的最终上线审核。

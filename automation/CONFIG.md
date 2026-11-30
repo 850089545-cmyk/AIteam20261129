@@ -38,6 +38,24 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 - Actions 侧 `concurrency: ai-team-poll` 且 `cancel-in-progress: false`，避免两个检查实例互相打断。
 - 「进行中」超过 30 分钟未收敛的任务标为 `阻塞-需人工介入`，不自动重跑。
 
+### 4.1 生产者 / 消费者并发协议（2026-11-30 04:53 UTC 补充）
+
+`queue.json` 是生产者（Actions 检查层）与消费者（WorkBuddy 执行层）共享的唯一状态，四个写入点必须互不覆盖：
+
+| 写入方 | 写入对象 | CAS 依据 | 冲突时 |
+|---|---|---|---|
+| 生产者 | `queue.json` 的 `items` / `blocked` / `version` | 队列 blob sha + `--expect-revision` | 放弃本轮，下一轮重读，不重试 |
+| 消费者领取 | `queue.json` 的 `claims` / `version` | 队列 blob sha（HTTP 409） | 放弃本轮，下一轮重读，不重试 |
+| 消费者状态变更 | `tasks/*.md` 的状态字段 | 任务文件 blob sha（HTTP 409） | 放弃，不覆盖已变更的状态 |
+| 消费者完成 | `processed.json` 的 `items` | 台账文件 blob sha | 放弃，下一轮补写 |
+
+- `claims` 是队列的一等字段，记录 `(path, blob_sha, worker, claimed_at)`。`claim_task()` 只在任务仍在 `items` 且 `blob_sha` 匹配时登记，**同一 `(path, blob_sha)` 只能有一个领取者**，输入队列不被修改，每次成功写入 `version` 恰好 +1。
+- 生产者每轮用 `preserve_claims()` **合并**而非覆盖 `claims`：已领取任务从 `items`/`blocked` 移出并记为 `claimed_in_progress`，防止「领取成功但状态尚未改成进行中」的窗口里被第二个消费者重复领取。
+- 消费者用 `set_status()` 生成新文本，再以读到的 blob sha 做 CAS 写入；`complete_task()` 只允许领取者本人清除自己的 claim。
+- 所有冲突方**单次不重试**（符合第 6 节），由下一个调度周期用新快照重做；因此不会互相回滚，也不会丢失更新。
+- 离线并发测试用真实线程 + 文件级 blob sha CAS 模拟 GitHub 409，覆盖三消费者同抢一任务、生产者持过期 revision、过期 sha 改状态、台账并发追加、多轮混合竞争；结果见 `DEPLOYMENT_REPORT.md` 第 9 节。
+- **未改动 `.github/workflows/`**：真实环境里生产者的文件级保护由 `git push` 的快进检查提供，消费者的由 `create_or_update_file` 的 sha 检查提供；本节的 CAS 函数是同一语义的离线可验证实现。
+
 ## 5. 状态机与结果落盘
 
 `待办 / 待执行` → `进行中` → `待审核` →（人工验收）→ `已完成`
