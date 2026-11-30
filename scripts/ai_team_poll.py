@@ -14,6 +14,8 @@ Safety rules (from issue #5 / approved plan A):
   * failures are recorded once, never retried, and pause after 3 in a row
   * unchanged tasks keep their first-seen detected_at, so a repeated poll is
     change-free: changed=false, no version bump, no commit
+  * consumer claims live in the queue's "claims" list; the producer merges the
+    list instead of overwriting it, so a scan can never erase an in-flight task
 """
 
 from __future__ import annotations
@@ -90,6 +92,125 @@ def write_json(path: Path, value) -> None:
 def claim(expect_sha: str, current_sha: str) -> bool:
     """Compare-and-swap gate used by the WorkBuddy consumer before marking 进行中."""
     return bool(expect_sha) and expect_sha == current_sha
+
+
+CLAIM_REASON = "claimed_in_progress"
+
+
+def set_status(text: str, status: str) -> str:
+    """Pure text transform: replace a task's status field, write nothing.
+
+    The consumer calls this BEFORE a CAS-guarded create_or_update_file, so the
+    blob sha it presents is the sha of the version it actually read. If the
+    file has no status field the text is returned unchanged.
+    """
+    for name in STATUS_FIELDS:
+        pattern = re.compile(
+            r"^(\s*(?:[-*]\s*)?(?:\*\*)?" + re.escape(name)
+            + r"(?:\*\*)?\s*[:：]\s*)([^\r\n]+)$",
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if pattern.search(text):
+            return pattern.sub(lambda m: m.group(1) + status, text, count=1)
+    return text
+
+
+def active_claims(queue: dict) -> list[dict]:
+    """Snapshot of consumer claims. Producers must carry these over verbatim."""
+    return [dict(item) for item in queue.get("claims", []) if item.get("path")]
+
+
+def claim_task(
+    queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None
+) -> dict | None:
+    """Consumer: register a claim on a queue snapshot, returning a NEW queue.
+
+    The caller persists the result with a CAS on the queue file sha (HTTP 409
+    means another writer won and this round is abandoned, never retried).
+    None means the claim lost the race: the task is gone from items, its
+    blob_sha changed, or another worker already claimed it. The input dict is
+    never mutated, and version always increases by exactly one on success.
+    """
+    version = int(queue.get("version", 0))
+    claims = active_claims(queue)
+    key = (path, blob_sha)
+    if any(
+        (str(item.get("path")), str(item.get("blob_sha"))) == key
+        for item in claims
+    ):
+        return None
+    entry = next(
+        (item for item in queue.get("items", []) if str(item.get("path")) == path),
+        None,
+    )
+    if entry is None or not claim(blob_sha, str(entry.get("blob_sha", ""))):
+        return None
+    claims.append({
+        "path": path,
+        "blob_sha": blob_sha,
+        "worker": worker,
+        "claimed_at": at or now_iso(),
+    })
+    return {**queue, "version": version + 1, "claims": claims}
+
+
+def complete_task(queue: dict, path: str, blob_sha: str, worker: str) -> dict | None:
+    """Consumer: clear its OWN claim after a successful result commit.
+
+    The caller also appends (path, blob_sha) to processed.json under its own
+    file-sha CAS. A different worker can never clear someone else's claim.
+    """
+    claims = active_claims(queue)
+    mine = [
+        item for item in claims
+        if (str(item.get("path")), str(item.get("blob_sha")), str(item.get("worker")))
+        == (path, blob_sha, worker)
+    ]
+    if not mine:
+        return None
+    remaining = [
+        item for item in claims
+        if not (
+            str(item.get("path")) == path
+            and str(item.get("blob_sha")) == blob_sha
+            and str(item.get("worker")) == worker
+        )
+    ]
+    return {**queue, "version": int(queue.get("version", 0)) + 1, "claims": remaining}
+
+
+def preserve_claims(previous: dict, result: dict) -> dict:
+    """Producer merge: carry consumer claims into a freshly scanned payload.
+
+    There is a short window in which a claimed task is still 待办 in its file
+    (between the claim write and the 进行中 status write). Re-queuing it in
+    that window would let a second consumer claim the same task. The producer
+    therefore removes claimed entries from items/blocked, records the skip
+    reason, and keeps the claims list untouched. This is a merge, never a
+    blind overwrite of the queue.
+    """
+    claims = active_claims(previous)
+    claimed = {
+        (str(item.get("path")), str(item.get("blob_sha"))) for item in claims
+    }
+    if not claimed:
+        return {**result, "claims": claims}
+
+    items, blocked = [], []
+    skipped = list(result.get("skipped", []))
+    for entry in result.get("items", []):
+        key = (str(entry.get("path")), str(entry.get("blob_sha")))
+        if key in claimed:
+            skipped.append({"path": entry["path"], "reason": CLAIM_REASON})
+        else:
+            items.append(entry)
+    for entry in result.get("blocked", []):
+        key = (str(entry.get("path")), str(entry.get("blob_sha")))
+        if key in claimed:
+            skipped.append({"path": entry["path"], "reason": CLAIM_REASON})
+        else:
+            blocked.append(entry)
+    return {"items": items, "blocked": blocked, "skipped": skipped, "claims": claims}
 
 
 def scan(root: Path) -> dict:
@@ -252,16 +373,24 @@ def run(root: Path, dry_run: bool, expect_revision: int | None) -> int:
         emit_output(False)
         return 2
 
-    # Only real task changes (path / blob_sha / status / owner / blocked) may
-    # change the payload. detected_at is first-seen metadata, not a change.
+    # Only real task changes (path / blob_sha / status / owner / blocked /
+    # claims) may change the payload. detected_at is first-seen metadata, not
+    # a change.
     previously = list(old.get("items", [])) + list(old.get("blocked", []))
     fallback = now_iso()
     stabilize_detected_at(result["items"], previously, fallback)
     stabilize_detected_at(result["blocked"], previously, fallback)
 
+    # A consumer may have claimed a task since the last scan. Merge the claim
+    # list in instead of replacing the queue with a plain scan result, so an
+    # in-flight task is never erased by the producer.
+    result = preserve_claims(old, result)
+    claims = result["claims"]
+
     same_payload = (
         old.get("items", []) == result["items"]
         and old.get("blocked", []) == result["blocked"]
+        and active_claims(old) == claims
     )
 
     if dry_run:
@@ -277,6 +406,7 @@ def run(root: Path, dry_run: bool, expect_revision: int | None) -> int:
             "generated_at": now_iso(),
             "items": result["items"],
             "blocked": result["blocked"],
+            "claims": claims,
             "policy": {
                 "owner": OWNER_ALLOWED,
                 "status": list(STATUS_ALLOWED),
