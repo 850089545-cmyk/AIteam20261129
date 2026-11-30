@@ -70,8 +70,8 @@ Pull Request：**https://github.com/850089545-cmyk/AIteam20261129/pull/6**（bas
 |---|---|---|
 | 字段筛选 / 历史基线 / 台账去重 / 幂等 / 失败熔断 / 敏感词 | 已验证（逻辑层） | 16 项离线测试 + Actions 真实运行 |
 | CAS 抢占函数 `claim()`、队列 revision 冲突放弃 | 已验证（逻辑层） | 离线测试 |
-| 配置文件与脚本传输一致性 | | 已验证 | 9 个文件 blob sha 回读 MATCH |
-| workflow 语法、`verify` 作业可运行 | | 已验证 | 4 次真实 Actions run（2 成功） |
+| 配置文件与脚本传输一致性 | 已验证 | 9 个文件 blob sha 回读 MATCH |
+| workflow 语法、`verify` 作业可运行 | 已验证 | 4 次真实 Actions run（2 成功） |
 | GitHub API 层 `create_or_update_file` 带 sha 的 409 行为 | 未实测 | 仅离线函数验证，无真实并发写入测试 |
 | `schedule` 每 10 分钟定时触发 | **未验证** | 只在默认分支生效，PR 未合并 |
 | `queue` 作业写队列 + 自动提交 | **未验证** | 4 次运行均 skipped |
