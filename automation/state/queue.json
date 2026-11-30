@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "generated_at": "2026-11-30T06:12:00Z",
   "items": [
     {
@@ -11,7 +11,14 @@
     }
   ],
   "blocked": [],
-  "claims": [],
+  "claims": [
+    {
+      "path": "tasks/zz-selftest-e2e.md",
+      "blob_sha": "1ba104f554b3e2fd7631a99252e60742e7100a9c",
+      "worker": "selftest-worker-1",
+      "claimed_at": "2026-11-30T06:12:00Z"
+    }
+  ],
   "policy": {
     "owner": "WorkBuddy",
     "status": [
