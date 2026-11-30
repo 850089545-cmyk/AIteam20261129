@@ -34,6 +34,7 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 - `claim(expect_sha, current_sha)` 是该 CAS 的判定函数，离线模拟测试覆盖。
 - 队列写入用 `version` 做 CAS：`--expect-revision` 与当前版本不符即放弃本轮。
 - 队列内容未变化时不写文件、不产生提交（幂等）。
+- `detected_at` 表示任务**首次被发现**的时间，不是每次扫描的时间：对同一 `(path, blob_sha)`，扫描脚本沿用队列里的旧值；只有任务内容变化（blob sha 改变）或新任务才取新时间戳。这样重复扫描时 payload 完全不变，`changed=false`、队列 `version` 不增、Actions 的提交步骤被 `if: steps.poll.outputs.changed == 'true'` 跳过，避免每 10 分钟产生一次空提交。
 - Actions 侧 `concurrency: ai-team-poll` 且 `cancel-in-progress: false`，避免两个检查实例互相打断。
 - 「进行中」超过 30 分钟未收敛的任务标为 `阻塞-需人工介入`，不自动重跑。
 

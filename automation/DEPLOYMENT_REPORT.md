@@ -1,6 +1,7 @@
 # 方案 A 部署与验证报告
 
 - 生成时间：2026-11-30 03:42 UTC（北京时间 11:42）
+- **补充修订：2026-11-30 04:04 UTC（北京时间 12:04）**，见第 8 节「重复扫描幂等修复」。第 1–7 节保留初始部署时点的原始记录，未追溯改写。
 - 授权依据：Issue #5（2026-11-30，仓库所有者批准方案 A 及其安全限制）
 - 配置说明：`automation/CONFIG.md`
 - **总体结论：部分启用。** 配置已通过 PR 提交并经真实 Actions 运行验证，但定时调度与自动化首轮执行尚未发生，不得标记为已通过。
@@ -95,3 +96,44 @@ Pull Request：**https://github.com/850089545-cmyk/AIteam20261129/pull/6**（bas
 3. 等待 UTC 每小时第 03/13/23/33/43/53 分的 `schedule` run，确认 `queue` 作业首次执行与 `automation/state/queue.json` 行为。
 4. 北京时间 12:39 之后核对 WorkBuddy 自动化 `fe517472-...` 的首次运行记录。
 5. 若要验证完整执行链路，需另行新建一个 `负责人: WorkBuddy` + `状态: 待办` 的新任务文件并明确授权写入测试；本轮未创建任何测试任务，以免污染仓库。
+
+## 8. 补充修订：重复扫描幂等修复（2026-11-30 04:04 UTC）
+
+### 8.1 问题与根因
+
+`scripts/ai_team_poll.py` 的 `scan()` 每次都给队列条目写入当前时间 `detected_at`。`run()` 用 `old.items == result.items` 判断 payload 是否变化，因此即使任务文件一字未改，两次扫描的 `detected_at` 也不同 → `same_payload=false` → 每轮都 `changed=true` → 队列 `version` 自增并触发一次空提交。以 cron 每 10 分钟的节拍计算，会产生持续的无意义提交噪声。
+
+原有 `test_idempotent_rerun_does_not_bump_version` 未能发现该问题：两次扫描在同一秒内完成，`now_iso()` 秒级精度恰好返回相同字符串，属于**假通过**。
+
+### 8.2 修复方式
+
+- 新增 `stabilize_detected_at(entries, previous, fallback)`：以 `(path, blob_sha)` 为键，把队列中已有的 `detected_at` 沿用给未变化任务；只有新任务或任务内容变化（blob sha 改变）才取新的首次发现时间。
+- `run()` 在 CAS revision 检查之后、payload 比较之前，对 `items` 与 `blocked` 都执行该稳定化。
+- `detected_at` 语义明确为「首次发现时间」，不改变任何筛选条件、状态机或安全限制。
+- workflow 未作改动：其提交步骤仍由 `if: steps.poll.outputs.changed == 'true'` 与 `git diff --cached --quiet` 双重把关。修复后重复扫描 `changed=false` 且 `queue.json` 字节不变，两个条件都不会触发提交。
+
+### 8.3 新增测试（5 项，累计 21 项）
+
+| 用例 | 断言 |
+|---|---|
+| `test_scan_clock_drift_is_reproduced_by_fake_clock` | 用可控递增时钟证明未稳定化时两次 `scan()` 的 `detected_at` 确实不同（回归用例的前提守卫） |
+| `test_repeated_scan_of_same_pending_task_is_change_free` | **核心要求**：同一 `待执行` 任务连续扫描两次，第二次 `changed=false`、`version` 不增、`detected_at` 保持首次值、`generated_at` 不变、队列文件字节完全一致、`GITHUB_OUTPUT` 为 `changed=false`，因而不产生新提交 |
+| `test_blocked_tasks_also_do_not_churn_on_repeated_scan` | `blocked` 列表同样不因时间戳变化而反复更新 |
+| `test_real_change_still_bumps_version_once` | 稳态后新增一个任务仍恰好 `version 1→2` 且 `changed=true`，修复不会吞掉真实变更 |
+| `test_stabilize_only_reuses_matching_path_and_sha` | 仅 `(path, blob_sha)` 完全匹配才沿用旧时间戳；文件被编辑后取新值 |
+
+### 8.4 验证结果
+
+| 项目 | 结果 |
+|---|---|
+| 本地离线测试（Python 3.13） | **21/21 通过** |
+| 反向对照（禁用 `stabilize_detected_at` 模拟修复前） | 新增回归用例失败 `version 2 != 1`，旧幂等用例仍通过 → 证实测试确实能抓到该缺陷、且旧用例是假通过 |
+| 强制时间漂移的双次扫描演示 | 第 1 次 `version=1 changed=true`；第 2 次 `version=1 changed=false` |
+| 真实 3 个任务文件 dry-run 回归 | `items=[]`、`blocked=[]`；跳过原因仍为 Grok 任务、无负责人字段记录、README → 安全筛选未受影响 |
+| GitHub Actions `verify` 作业 | 本修订提交触发的 push / pull_request 两次运行结论见 PR #6 评论与 Actions 页 |
+
+### 8.5 安全边界与未验证项
+
+本次修订只改 `scripts/ai_team_poll.py`、`scripts/ai_team_poll_test.py` 与两份文档；**未修改 `.github/workflows/`、未改筛选/权限/失败处理规则、未合并 PR、未改 `main`、未删除任何文件、未创建令牌或密钥**。
+
+第 5 节的未验证项全部保持原状：`schedule` 定时触发、`queue` 作业写队列、WorkBuddy 自动化首次实际执行、端到端任务执行，仍为**未验证**；总体结论仍是**部分启用**。
