@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
+from itertools import count
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +48,22 @@ class PlanASimulation(unittest.TestCase):
         poll.write_json(
             self.root / "automation" / "state" / "processed.json",
             {"version": 1, "items": entries},
+        )
+
+    def queue(self) -> Path:
+        return self.root / "automation" / "state" / "queue.json"
+
+    def fake_clock(self):
+        """A clock that visibly advances on every call.
+
+        The original idempotency test passed only because two scans happened
+        within the same second. This fake clock makes detected_at drift, so a
+        regression that re-stamps unchanged tasks is guaranteed to fail.
+        """
+        ticks = count(1)
+        return patch.object(
+            poll, "now_iso",
+            side_effect=lambda: f"2026-11-30T04:{next(ticks):02d}:00Z",
         )
 
     def test_git_blob_sha_is_stable_and_40_chars(self):
@@ -152,6 +170,92 @@ class PlanASimulation(unittest.TestCase):
         )
         self.assertEqual(first["version"], second["version"])
         self.assertEqual(len(second["items"]), 1)
+
+    def test_scan_clock_drift_is_reproduced_by_fake_clock(self):
+        """Guard for the regression tests below: raw scans really do differ."""
+        self.write_task("a.md", task("待执行"))
+        with self.fake_clock():
+            first = poll.scan(self.root)["items"][0]["detected_at"]
+            second = poll.scan(self.root)["items"][0]["detected_at"]
+        self.assertNotEqual(first, second)
+
+    def test_repeated_scan_of_same_pending_task_is_change_free(self):
+        """The required regression: same 待执行 task scanned twice at different
+        times. The second scan must be changed=false, must not bump the queue
+        version, and must leave nothing for the workflow commit step to commit.
+        """
+        self.write_task("a.md", task("待执行"))
+        queue_path = self.queue()
+        output = self.root / "github_output.txt"
+
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), self.fake_clock():
+            self.assertEqual(poll.run(self.root, False, None), 0)
+            first_bytes = queue_path.read_bytes()
+            first = json.loads(first_bytes.decode("utf-8"))
+            self.assertEqual(first["version"], 1)
+            self.assertEqual(len(first["items"]), 1)
+            self.assertEqual(first["items"][0]["status"], "待执行")
+            first_seen = first["items"][0]["detected_at"]
+
+            self.assertEqual(poll.run(self.root, False, None), 0)
+            second_bytes = queue_path.read_bytes()
+            second = json.loads(second_bytes.decode("utf-8"))
+            lines = output.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(second["version"], first["version"])
+        self.assertEqual(second["items"], first["items"])
+        self.assertEqual(second["items"][0]["detected_at"], first_seen)
+        self.assertEqual(second["generated_at"], first["generated_at"])
+        self.assertEqual(second_bytes, first_bytes, "queue.json must be byte-identical")
+        # The workflow commit step is gated by `if: steps.poll.outputs.changed
+        # == 'true'` and `git diff --cached --quiet`. changed=false plus an
+        # unchanged queue.json means no staged diff and therefore no commit.
+        self.assertEqual(lines, ["changed=true", "changed=false"])
+
+    def test_blocked_tasks_also_do_not_churn_on_repeated_scan(self):
+        self.write_task("a.md", task("待执行", extra="需要调用付费 API。\n"))
+        queue_path = self.queue()
+        output = self.root / "github_output.txt"
+
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), self.fake_clock():
+            self.assertEqual(poll.run(self.root, False, None), 0)
+            first_bytes = queue_path.read_bytes()
+            first = json.loads(first_bytes.decode("utf-8"))
+            self.assertEqual(first["blocked"][0]["reason"], "needs_human_approval")
+            self.assertEqual(poll.run(self.root, False, None), 0)
+            second_bytes = queue_path.read_bytes()
+            lines = output.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(second_bytes, first_bytes)
+        self.assertEqual(lines, ["changed=true", "changed=false"])
+
+    def test_real_change_still_bumps_version_once(self):
+        """Stabilizing timestamps must not suppress genuine task changes."""
+        self.write_task("a.md", task("待执行"))
+        output = self.root / "github_output.txt"
+
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), self.fake_clock():
+            poll.run(self.root, False, None)
+            poll.run(self.root, False, None)
+            before = json.loads(self.queue().read_text(encoding="utf-8"))
+            self.write_task("b.md", task("待办"))
+            poll.run(self.root, False, None)
+            after = json.loads(self.queue().read_text(encoding="utf-8"))
+            lines = output.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(before["version"], 1)
+        self.assertEqual(after["version"], 2)
+        self.assertEqual(len(after["items"]), 2)
+        self.assertEqual(lines, ["changed=true", "changed=false", "changed=true"])
+
+    def test_stabilize_only_reuses_matching_path_and_sha(self):
+        previous = [{"path": "tasks/a.md", "blob_sha": "s1", "detected_at": "T0"}]
+        unchanged = [{"path": "tasks/a.md", "blob_sha": "s1", "detected_at": "T1"}]
+        edited = [{"path": "tasks/a.md", "blob_sha": "s2", "detected_at": "T1"}]
+        poll.stabilize_detected_at(unchanged, previous, "T9")
+        poll.stabilize_detected_at(edited, previous, "T9")
+        self.assertEqual(unchanged[0]["detected_at"], "T0")
+        self.assertEqual(edited[0]["detected_at"], "T9")
 
     def test_dry_run_writes_nothing(self):
         self.write_task("a.md", task("待办"))

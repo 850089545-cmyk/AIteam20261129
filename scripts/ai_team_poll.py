@@ -12,6 +12,8 @@ Safety rules (from issue #5 / approved plan A):
   * nothing assigned to Grok / DeepSeek / Muse is ever queued
   * sensitive keywords park the task in "blocked" for human approval
   * failures are recorded once, never retried, and pause after 3 in a row
+  * unchanged tasks keep their first-seen detected_at, so a repeated poll is
+    change-free: changed=false, no version bump, no commit
 """
 
 from __future__ import annotations
@@ -142,6 +144,8 @@ def scan(root: Path) -> dict:
             "blob_sha": sha,
             "owner": owner,
             "status": status,
+            # Default only. run() replaces this with the first-seen timestamp
+            # for tasks already in the queue, so an unchanged task never looks new.
             "detected_at": now_iso(),
         }
         if SENSITIVE_RE.search(text):
@@ -150,6 +154,28 @@ def scan(root: Path) -> dict:
             items.append(entry)
 
     return {"items": items, "blocked": blocked, "skipped": skipped}
+
+
+def stabilize_detected_at(
+    entries: list[dict], previous: list[dict], fallback: str
+) -> None:
+    """Keep detected_at meaning "first seen", not "last scanned".
+
+    scan() fills detected_at with the current clock. Without carrying the old
+    value over, every poll would produce a different payload for an unchanged
+    task, bump the queue version and trigger an unnecessary commit every 10
+    minutes. A task is identified by (path, blob_sha): editing the task file
+    changes the sha, so it correctly gets a fresh first-seen timestamp.
+    """
+    known = {
+        (str(item.get("path")), str(item.get("blob_sha"))): str(
+            item.get("detected_at", "")
+        )
+        for item in previous
+    }
+    for entry in entries:
+        key = (str(entry.get("path")), str(entry.get("blob_sha")))
+        entry["detected_at"] = known.get(key) or fallback
 
 
 def record_failure(root: Path, message: str) -> dict:
@@ -225,6 +251,13 @@ def run(root: Path, dry_run: bool, expect_revision: int | None) -> int:
         )
         emit_output(False)
         return 2
+
+    # Only real task changes (path / blob_sha / status / owner / blocked) may
+    # change the payload. detected_at is first-seen metadata, not a change.
+    previously = list(old.get("items", [])) + list(old.get("blocked", []))
+    fallback = now_iso()
+    stabilize_detected_at(result["items"], previously, fallback)
+    stabilize_detected_at(result["blocked"], previously, fallback)
 
     same_payload = (
         old.get("items", []) == result["items"]
