@@ -7,7 +7,9 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from pathlib import Path
 from unittest.mock import patch
@@ -284,6 +286,425 @@ class PlanASimulation(unittest.TestCase):
         self.write_task("a.md", task("待办"))
         self.assertEqual(poll.run(self.root, False, None), 0)
         self.assertFalse((self.root / "automation" / "state" / "queue.json").exists())
+
+
+class Conflict(Exception):
+    """Stand-in for GitHub Contents API HTTP 409 on a stale blob sha."""
+
+
+FIXED_CLOCK = "2026-11-30T05:00:00Z"
+
+
+def dumps(value) -> str:
+    """Byte-identical to poll.write_json, so CAS shas match on both sides."""
+    return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+
+
+class SharedRepo:
+    """Shared working tree for producer / consumer threads.
+
+    Models GitHub's optimistic concurrency: every write presents the blob sha
+    it read; a stale sha raises Conflict and writes NOTHING. A short lock
+    covers each read and each compare-and-write (the API call is atomic), but
+    snapshots are taken OUTSIDE the write critical section, so threads really
+    do interleave and stale-write conflicts really do occur.
+    """
+
+    QUEUE = "automation/state/queue.json"
+    LEDGER = "automation/state/processed.json"
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = threading.RLock()
+        self.writes = []
+        self.conflicts = []
+        self.queue_transitions = []
+
+    def read(self, rel: str):
+        with self.lock:
+            path = self.root / rel
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            return text, poll.git_blob_sha(text)
+
+    def snapshot(self, rel: str = QUEUE):
+        raw, sha = self.read(rel)
+        return (json.loads(raw) if raw else None), sha
+
+    @staticmethod
+    def _version(text: str) -> int:
+        return int(json.loads(text).get("version", 0)) if text else 0
+
+    def _record_transition(self, kind: str, before: str, after: str) -> None:
+        self.queue_transitions.append(
+            (kind, self._version(before), self._version(after))
+        )
+
+    def cas_write(self, rel: str, content: str, expect_sha: str, kind: str) -> str:
+        with self.lock:
+            before, current_sha = self.read(rel)
+            if expect_sha != current_sha:
+                self.conflicts.append((kind, rel))
+                self.writes.append((kind, rel, False, expect_sha, current_sha))
+                raise Conflict(f"{kind}: stale sha for {rel}")
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            if rel == self.QUEUE:
+                self._record_transition(kind, before, content)
+            new_sha = poll.git_blob_sha(content)
+            self.writes.append((kind, rel, True, expect_sha, new_sha))
+            return new_sha
+
+    def producer_tick(self, expect_revision: int | None = None) -> str:
+        """The real plan-A producer: calls poll.run(), guarded by revision CAS."""
+        with self.lock:
+            before, _ = self.read(self.QUEUE)
+            code = poll.run(self.root, dry_run=False, expect_revision=expect_revision)
+            after, _ = self.read(self.QUEUE)
+            if after != before:
+                self._record_transition("producer", before, after)
+            if code == 2:
+                self.conflicts.append(("producer", self.QUEUE))
+            return {0: "ok", 1: "error", 2: "conflict"}[code]
+
+    def consumer_claim(self, queue, queue_sha, path: str, worker: str, at: str):
+        if queue is None:
+            return None
+        entry = next(
+            (item for item in queue.get("items", []) if item.get("path") == path), None
+        )
+        if entry is None:
+            return None
+        blob_sha = str(entry["blob_sha"])
+        updated = poll.claim_task(queue, path, blob_sha, worker, at=at)
+        if updated is None:
+            return None
+        try:
+            self.cas_write(self.QUEUE, dumps(updated), queue_sha, f"claim:{worker}")
+        except Conflict:
+            return None
+        return blob_sha
+
+    def consumer_mark_in_progress(self, rel: str, expect_sha: str, worker: str):
+        raw, current_sha = self.read(rel)
+        if not poll.claim(expect_sha, current_sha):
+            self.conflicts.append((f"status:{worker}", rel))
+            return False
+        try:
+            self.cas_write(rel, poll.set_status(raw, "进行中"), expect_sha,
+                           f"status:{worker}")
+        except Conflict:
+            return False
+        return True
+
+    def consumer_complete(self, path: str, blob_sha: str, worker: str) -> bool:
+        queue, queue_sha = self.snapshot()
+        updated = poll.complete_task(queue, path, blob_sha, worker)
+        if updated is None:
+            return False
+        try:
+            self.cas_write(self.QUEUE, dumps(updated), queue_sha, f"complete:{worker}")
+        except Conflict:
+            return False
+        return True
+
+    def append_ledger(self, path, blob_sha, ledger_snapshot, ledger_sha, worker):
+        ledger = (
+            json.loads(json.dumps(ledger_snapshot))
+            if ledger_snapshot else {"version": 0, "items": []}
+        )
+        ledger.setdefault("items", []).append({"path": path, "blob_sha": blob_sha})
+        ledger["version"] = int(ledger.get("version", 0)) + 1
+        try:
+            self.cas_write(self.LEDGER, dumps(ledger), ledger_sha, f"ledger:{worker}")
+        except Conflict:
+            return False
+        return True
+
+
+class ProducerConsumerConcurrency(unittest.TestCase):
+    """Concurrent producer (Actions poll) vs consumer (WorkBuddy hourly).
+
+    All threads share one real temporary working tree. Every write is a CAS on
+    a git blob sha, exactly like GitHub's create_or_update_file. No network,
+    no GitHub writes, no AI calls, no deletions.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "tasks").mkdir()
+        (self.root / "automation" / "state").mkdir(parents=True)
+        self.repo = SharedRepo(self.root)
+        self._clock = patch.object(poll, "now_iso", return_value=FIXED_CLOCK)
+        self._out = patch.object(poll, "emit_output", lambda *a, **k: None)
+        self._clock.start()
+        self._out.start()
+
+    def tearDown(self):
+        self._out.stop()
+        self._clock.stop()
+        self.tmp.cleanup()
+
+    def write_task(self, name, status="待执行", owner="WorkBuddy", extra=""):
+        (self.root / "tasks" / name).write_text(
+            task(status, owner, extra), encoding="utf-8"
+        )
+        return f"tasks/{name}"
+
+    def queue_bytes(self):
+        return (self.root / SharedRepo.QUEUE).read_bytes()
+
+    def queue(self):
+        return json.loads(self.queue_bytes().decode("utf-8"))
+
+    def seed_steady_queue(self):
+        for name in ("a.md", "b.md", "c.md"):
+            self.write_task(name)
+        self.assertEqual(self.repo.producer_tick(), "ok")
+        queue = self.queue()
+        self.assertEqual(queue["version"], 1)
+        self.assertEqual(len(queue["items"]), 3)
+        return queue
+
+    def test_set_status_changes_only_the_status_line(self):
+        original = task("待执行", extra="## 备注\n保留这一行。\n")
+        updated = poll.set_status(original, "进行中")
+        self.assertEqual(poll.read_field(updated, poll.STATUS_FIELDS), "进行中")
+        self.assertIn("保留这一行。", updated)
+        self.assertEqual(updated.count("\n"), original.count("\n"))
+        self.assertNotEqual(poll.git_blob_sha(updated), poll.git_blob_sha(original))
+        self.assertEqual(poll.set_status(original, "进行中"), updated)
+        self.assertEqual(poll.set_status("无状态字段\n", "进行中"), "无状态字段\n")
+
+    def test_claim_task_is_pure_exclusive_and_version_safe(self):
+        base = self.seed_steady_queue()
+        untouched = json.loads(json.dumps(base))
+        entry = next(i for i in base["items"] if i["path"] == "tasks/a.md")
+        first = poll.claim_task(base, "tasks/a.md", entry["blob_sha"], "w1", at="T1")
+        self.assertIsNotNone(first)
+        self.assertEqual(first["version"], base["version"] + 1)
+        self.assertEqual(base, untouched, "the input queue must never be mutated")
+        self.assertIsNone(
+            poll.claim_task(first, "tasks/a.md", entry["blob_sha"], "w2", at="T2")
+        )
+        self.assertIsNone(poll.claim_task(base, "tasks/a.md", "stale-sha", "w3"))
+        self.assertIsNone(poll.claim_task(base, "tasks/missing.md", "x", "w3"))
+        self.assertIsNone(poll.complete_task(first, "tasks/a.md", entry["blob_sha"], "w2"))
+        done = poll.complete_task(first, "tasks/a.md", entry["blob_sha"], "w1")
+        self.assertIsNotNone(done)
+        self.assertEqual(done["version"], first["version"] + 1)
+        self.assertEqual(done["claims"], [])
+
+    def test_producer_preserve_claims_keeps_new_tasks_and_inflight_claim(self):
+        base = self.seed_steady_queue()
+        entry = next(i for i in base["items"] if i["path"] == "tasks/a.md")
+        claimed = poll.claim_task(base, "tasks/a.md", entry["blob_sha"], "w1", at="T1")
+        self.write_task("d.md", status="待办")
+        merged = poll.preserve_claims(claimed, poll.scan(self.root))
+        self.assertEqual(merged["claims"], claimed["claims"])
+        self.assertEqual(
+            {i["path"] for i in merged["items"]},
+            {"tasks/b.md", "tasks/c.md", "tasks/d.md"},
+        )
+        self.assertIn(
+            {"path": "tasks/a.md", "reason": poll.CLAIM_REASON}, merged["skipped"]
+        )
+
+    def test_concurrent_consumers_only_one_wins_the_claim(self):
+        """Real threads: 3 consumers read the SAME snapshot, then race to write."""
+        base = self.seed_steady_queue()
+        before = self.queue_bytes()
+        read_barrier = threading.Barrier(3)
+        write_barrier = threading.Barrier(3)
+        workers = ("w1", "w2", "w3")
+
+        def job(worker):
+            read_barrier.wait()
+            queue, sha = self.repo.snapshot()
+            write_barrier.wait()
+            return self.repo.consumer_claim(
+                queue, sha, "tasks/a.md", worker, at="2026-11-30T05:01:00Z"
+            )
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(job, workers))
+
+        winners = [w for w, ok in zip(workers, results) if ok]
+        self.assertEqual(len(winners), 1, "exactly one consumer may win a claim")
+        self.assertEqual(len(self.repo.conflicts), 2)
+        queue = self.queue()
+        self.assertEqual(queue["version"], base["version"] + 1)
+        self.assertEqual(len(queue["claims"]), 1)
+        self.assertEqual(queue["claims"][0]["path"], "tasks/a.md")
+        self.assertEqual(queue["claims"][0]["worker"], winners[0])
+        self.assertEqual(queue["items"], base["items"], "claim must not overwrite items")
+        self.assertEqual(queue["generated_at"], base["generated_at"])
+        self.assertNotEqual(self.queue_bytes(), before)
+
+    def test_producer_scan_never_overwrites_an_inflight_claim(self):
+        base = self.seed_steady_queue()
+        snapshot, sha = self.repo.snapshot()
+        blob_sha = self.repo.consumer_claim(
+            snapshot, sha, "tasks/a.md", "w1", at="2026-11-30T05:01:00Z"
+        )
+        self.assertIsNotNone(blob_sha)
+        claimed_bytes = self.queue_bytes()
+        claimed = self.queue()
+        self.assertEqual(claimed["version"], base["version"] + 1)
+
+        # Stale producer revision -> abandon the round, write nothing.
+        self.assertEqual(self.repo.producer_tick(expect_revision=1), "conflict")
+        self.assertEqual(self.queue_bytes(), claimed_bytes)
+        self.assertEqual(self.queue()["claims"], claimed["claims"])
+
+        # Status change AND a new task land before the producer's next tick.
+        self.assertTrue(self.repo.consumer_mark_in_progress("tasks/a.md", blob_sha, "w1"))
+        self.write_task("d.md", status="待办")
+        self.assertEqual(self.repo.producer_tick(expect_revision=2), "ok")
+        merged = self.queue()
+        self.assertEqual(merged["version"], 3)
+        self.assertEqual(merged["claims"], claimed["claims"], "claim survived the rewrite")
+        self.assertEqual(
+            {i["path"] for i in merged["items"]},
+            {"tasks/b.md", "tasks/c.md", "tasks/d.md"},
+        )
+        self.assertEqual(
+            [i["reason"] for i in poll.scan(self.root)["skipped"]
+             if i["path"] == "tasks/a.md"],
+            ["status_not_pending"],
+        )
+        stable = self.queue_bytes()
+        self.assertEqual(self.repo.producer_tick(expect_revision=3), "ok")
+        self.assertEqual(self.queue_bytes(), stable, "next poll is still change-free")
+        self.assertEqual(self.queue()["version"], 3)
+
+    def test_stale_blob_sha_blocks_status_overwrite(self):
+        base = self.seed_steady_queue()
+        snapshot, sha = self.repo.snapshot()
+        blob_sha = self.repo.consumer_claim(
+            snapshot, sha, "tasks/a.md", "w1", at="2026-11-30T05:01:00Z"
+        )
+        self.assertTrue(self.repo.consumer_mark_in_progress("tasks/a.md", blob_sha, "w1"))
+        first_write = (self.root / "tasks" / "a.md").read_bytes()
+        others = {
+            name: (self.root / "tasks" / name).read_bytes()
+            for name in ("b.md", "c.md")
+        }
+        self.assertFalse(
+            self.repo.consumer_mark_in_progress("tasks/a.md", blob_sha, "w2"),
+            "a stale blob sha must behave like HTTP 409",
+        )
+        self.assertEqual((self.root / "tasks" / "a.md").read_bytes(), first_write)
+        self.assertEqual(
+            poll.read_field(first_write.decode("utf-8"), poll.STATUS_FIELDS), "进行中"
+        )
+        for name, data in others.items():
+            self.assertEqual((self.root / "tasks" / name).read_bytes(), data)
+        self.assertEqual(
+            poll.scan(self.root)["items"],
+            [i for i in base["items"] if i["path"] != "tasks/a.md"],
+        )
+
+    def test_mixed_concurrent_rounds_preserve_all_invariants(self):
+        """Multi-round race: no lost updates, no duplicate claims, no clobber."""
+        self.seed_steady_queue()
+        self.write_task("d.md", status="待办")
+        self.assertEqual(self.repo.producer_tick(), "ok")
+        start = self.queue()
+        self.assertEqual(start["version"], 2)
+        self.assertEqual(len(start["items"]), 4)
+
+        targets = {"w1": "tasks/a.md", "w2": "tasks/b.md", "w3": "tasks/c.md"}
+        read_barrier = threading.Barrier(3)
+        write_barrier = threading.Barrier(3)
+
+        def first_round(worker):
+            read_barrier.wait()
+            queue, sha = self.repo.snapshot()
+            write_barrier.wait()
+            return self.repo.consumer_claim(queue, sha, targets[worker], worker, at="T1")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = dict(zip(targets, pool.map(first_round, targets)))
+        self.assertEqual(len([v for v in first.values() if v]), 1)
+        mid = self.queue()
+        self.assertEqual(mid["version"], 3)
+        self.assertEqual(len(mid["claims"]), 1)
+        self.assertEqual(mid["items"], start["items"], "no producer update was lost")
+
+        # Conflicting writers abandon THAT round; a later cycle re-reads first.
+        for worker in [w for w, ok in first.items() if not ok]:
+            queue, sha = self.repo.snapshot()
+            self.assertIsNotNone(
+                self.repo.consumer_claim(queue, sha, targets[worker], worker, at="T2")
+            )
+        after_claims = self.queue()
+        self.assertEqual(after_claims["version"], 5)
+        self.assertEqual({c["worker"] for c in after_claims["claims"]}, set(targets))
+        self.assertEqual({c["path"] for c in after_claims["claims"]}, set(targets.values()))
+        self.assertEqual(after_claims["items"], start["items"])
+
+        self.assertEqual(self.repo.producer_tick(expect_revision=5), "ok")
+        final = self.queue()
+        self.assertEqual(final["version"], 6)
+        self.assertEqual(final["claims"], after_claims["claims"])
+        self.assertEqual({i["path"] for i in final["items"]}, {"tasks/d.md"})
+        self.assertTrue(
+            all(to == frm + 1 for _, frm, to in self.repo.queue_transitions),
+            "every successful queue write must bump version by exactly one",
+        )
+        self.assertEqual(
+            len(self.repo.queue_transitions), final["version"],
+            "no lost or duplicated queue update",
+        )
+
+    def test_concurrent_processed_ledger_writes_do_not_lose_entries(self):
+        base = self.seed_steady_queue()
+        pairs = {
+            "w1": ("tasks/a.md", base["items"][0]["blob_sha"]),
+            "w2": ("tasks/b.md", base["items"][1]["blob_sha"]),
+        }
+        poll.write_json(self.root / SharedRepo.LEDGER, {"version": 1, "items": []})
+        read_barrier = threading.Barrier(2)
+        write_barrier = threading.Barrier(2)
+
+        def job(worker):
+            read_barrier.wait()
+            ledger, sha = self.repo.snapshot(SharedRepo.LEDGER)
+            write_barrier.wait()
+            return self.repo.append_ledger(*pairs[worker], ledger, sha, worker)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(job, pairs))
+        self.assertEqual(results.count(True), 1)
+        ledger_path = self.root / SharedRepo.LEDGER
+        first = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(first["items"]), 1)
+        loser = "w2" if results[0] else "w1"
+        ledger, sha = self.repo.snapshot(SharedRepo.LEDGER)
+        self.assertTrue(self.repo.append_ledger(*pairs[loser], ledger, sha, loser))
+        final = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual({i["path"] for i in final["items"]}, set(p[0] for p in pairs.values()))
+        self.assertEqual(final["version"], 3)
+
+    def test_concurrency_never_deletes_files(self):
+        self.seed_steady_queue()
+        before = {
+            p.relative_to(self.root).as_posix()
+            for p in self.root.rglob("*") if p.is_file()
+        }
+        snapshot, sha = self.repo.snapshot()
+        blob_sha = self.repo.consumer_claim(snapshot, sha, "tasks/a.md", "w1", at="T1")
+        self.assertTrue(self.repo.consumer_mark_in_progress("tasks/a.md", blob_sha, "w1"))
+        self.write_task("e.md", status="待办")
+        self.assertEqual(self.repo.producer_tick(), "ok")
+        after = {
+            p.relative_to(self.root).as_posix()
+            for p in self.root.rglob("*") if p.is_file()
+        }
+        self.assertTrue(before.issubset(after), "no file may be removed")
+        self.assertIn("tasks/e.md", after)
 
 
 if __name__ == "__main__":
