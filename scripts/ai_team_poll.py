@@ -47,6 +47,9 @@ OPT_IN_RE = re.compile(
 
 STATE_DIR = "automation/state"
 MAX_CONSECUTIVE_FAILURES = 3
+# A missing baseline silently disables the "historical tasks never run" rule and
+# a missing ledger silently disables dedupe. Both are refused, not defaulted.
+REQUIRED_STATE = ("baseline.json", "processed.json")
 
 
 def now_iso() -> str:
@@ -317,7 +320,29 @@ def record_failure(root: Path, message: str) -> dict:
     health["last_error"] = message
     if count >= MAX_CONSECUTIVE_FAILURES:
         health["paused"] = True
+        health.setdefault("paused_at", now_iso())
     write_json(state_dir / "health.json", health)
+    return health
+
+
+def reset_failures(root: Path, reason: str = "manual reset") -> dict | None:
+    """Human recovery path for the breaker.
+
+    Without this, a paused repository can only be unblocked by hand-editing
+    health.json. Resetting is always explicit and always leaves a trace in
+    errors.md, so a silent auto-recovery can never happen.
+    """
+    state_dir = root / STATE_DIR
+    health_path = state_dir / "health.json"
+    if not health_path.exists():
+        return None
+    health = load_json(health_path, {})
+    health["consecutive_failures"] = 0
+    health["paused"] = False
+    health["reset_at"] = now_iso()
+    health["reset_reason"] = reason
+    health.pop("paused_at", None)
+    write_json(health_path, health)
     return health
 
 
@@ -347,8 +372,24 @@ def run(root: Path, dry_run: bool, expect_revision: int | None) -> int:
     health = load_json(state_dir / "health.json", {"paused": False})
     if health.get("paused"):
         print("PAUSED: consecutive failure limit reached; no scan performed.")
+        print(
+            "Recover with: python scripts/ai_team_poll.py --reset-failures "
+            "(a human must confirm first)."
+        )
         emit_output(False)
         return 0
+
+    missing = [name for name in REQUIRED_STATE if not (state_dir / name).exists()]
+    if missing:
+        message = (
+            "missing state file(s): " + ", ".join(missing)
+            + "; refusing to scan because historical-task and dedupe guards would be off"
+        )
+        state = record_failure(root, message)
+        print(f"FAILED: {message}", file=sys.stderr)
+        print(f"consecutive_failures={state['consecutive_failures']} paused={state['paused']}")
+        emit_output(False)
+        return 1
 
     try:
         result = scan(root)
@@ -437,8 +478,17 @@ def main() -> int:
         "--expect-revision", type=int, default=None,
         help="CAS guard: abort if the queue revision changed",
     )
+    parser.add_argument(
+        "--reset-failures", action="store_true",
+        help="human recovery: clear consecutive_failures and unpause health.json",
+    )
     args = parser.parse_args()
-    return run(Path(args.root).resolve(), args.dry_run, args.expect_revision)
+    root = Path(args.root).resolve()
+    if args.reset_failures:
+        state = reset_failures(root, reason="cli --reset-failures")
+        print("reset: " + json.dumps(state, ensure_ascii=False) if state else "reset: no health.json")
+        return 0
+    return run(root, args.dry_run, args.expect_revision)
 
 
 if __name__ == "__main__":

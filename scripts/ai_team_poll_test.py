@@ -31,6 +31,10 @@ class PlanASimulation(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / "tasks").mkdir()
         (self.root / "automation" / "state").mkdir(parents=True)
+        # run() refuses to scan without these: a missing baseline silently
+        # disables the historical-task rule, a missing ledger disables dedupe.
+        self.set_baseline([])
+        self.set_processed([])
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -287,6 +291,50 @@ class PlanASimulation(unittest.TestCase):
         self.assertEqual(poll.run(self.root, False, None), 0)
         self.assertFalse((self.root / "automation" / "state" / "queue.json").exists())
 
+    def test_missing_baseline_refuses_to_scan_and_is_recorded(self):
+        """A deleted baseline must fail loudly, never queue everything."""
+        (self.root / "automation" / "state" / "baseline.json").unlink()
+        self.write_task("a.md", task("待办"))
+        output = self.root / "github_output.txt"
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
+            code = poll.run(self.root, False, None)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.queue().exists(), "no queue may be written")
+        self.assertEqual(output.read_text(encoding="utf-8").splitlines(), ["changed=false"])
+        health = json.loads(
+            (self.root / "automation" / "state" / "health.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(health["consecutive_failures"], 1)
+        errors = (self.root / "automation" / "state" / "errors.md").read_text(encoding="utf-8")
+        self.assertIn("baseline.json", errors)
+
+    def test_missing_processed_ledger_refuses_to_scan(self):
+        (self.root / "automation" / "state" / "processed.json").unlink()
+        self.write_task("a.md", task("待办"))
+        self.assertEqual(poll.run(self.root, False, None), 1)
+        self.assertFalse(self.queue().exists())
+
+    def test_reset_failures_unpauses_and_the_next_run_scans_again(self):
+        with patch.object(poll, "scan", side_effect=RuntimeError("simulated failure")):
+            for _ in range(3):
+                self.assertEqual(poll.run(self.root, False, None), 1)
+        health = json.loads(
+            (self.root / "automation" / "state" / "health.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(health["paused"])
+        self.assertIn("paused_at", health)
+
+        reset = poll.reset_failures(self.root, "unit test")
+        self.assertFalse(reset["paused"])
+        self.assertEqual(reset["consecutive_failures"], 0)
+        self.assertNotIn("paused_at", reset)
+
+        self.write_task("a.md", task("待办"))
+        self.assertEqual(poll.run(self.root, False, None), 0)
+        queue = json.loads(self.queue().read_text(encoding="utf-8"))
+        self.assertEqual(queue["version"], 1)
+        self.assertEqual(len(queue["items"]), 1)
+
 
 class Conflict(Exception):
     """Stand-in for GitHub Contents API HTTP 409 on a stale blob sha."""
@@ -435,6 +483,11 @@ class ProducerConsumerConcurrency(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / "tasks").mkdir()
         (self.root / "automation" / "state").mkdir(parents=True)
+        poll.write_json(self.root / "automation" / "state" / "baseline.json", {"files": []})
+        poll.write_json(
+            self.root / "automation" / "state" / "processed.json",
+            {"version": 1, "items": []},
+        )
         self.repo = SharedRepo(self.root)
         self._clock = patch.object(poll, "now_iso", return_value=FIXED_CLOCK)
         self._out = patch.object(poll, "emit_output", lambda *a, **k: None)
