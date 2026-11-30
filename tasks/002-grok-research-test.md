@@ -2,7 +2,7 @@
 
 - 状态：待 Grok 执行
 - 发起：ChatGPT
-- 调研：Grok
+- 负责人：Grok
 - 文件整理与提交：WorkBuddy
 - 验收：ChatGPT
 
