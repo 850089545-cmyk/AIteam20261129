@@ -82,10 +82,12 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add automation/state
+          # --ignore-removal: a missing baseline.json must never be committed
+          # as a deletion, not even on the failure path.
+          git add --ignore-removal automation/state
           if git diff --cached --quiet; then
             echo "no failure state to persist"
             exit 0
           fi
           git commit -m "chore(auto): record poll failure state (breaker + errors.md)"
-          git push || { git pull --rebase --no-edit && git push; }
+          git push || { git pull --rebase --autostash --no-edit && git push; }
