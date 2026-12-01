@@ -1,0 +1,171 @@
+name: AI team task poll (plan A)
+
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+  push:
+    branches:
+      - 'automation/**'
+    paths:
+      - '.github/workflows/**'
+      - 'scripts/**'
+      - 'automation/**'
+      - 'tasks/**'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'scripts/**'
+      - 'automation/**'
+      - 'tasks/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-team-poll
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm Python 3.11 runtime
+        run: python --version
+      - name: Three consecutive full regressions (170 + 45 = 215 per round, Python 3.11)
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="$GITHUB_STEP_SUMMARY"
+          pyver="$(python --version 2>&1)"
+          echo "::notice title=verify-meta::commit=${{ github.sha }} run=${{ github.run_id }} event=${{ github.event_name }} python=${pyver} rounds=3 cases_per_round=215 total=645"
+          {
+            echo "## verify 三轮完整回归（Python 3.11）"
+            echo ""
+            echo "- commit: ${{ github.sha }}"
+            echo "- run_id: ${{ github.run_id }}"
+            echo "- event: ${{ github.event_name }}"
+            echo "- python: ${pyver}"
+            echo ""
+            echo '```json'
+            printf '{"job":"verify","python":"%s","commit":"%s","run_id":"%s","event":"%s","rounds_expected":3,"cases_per_round_expected":215,"total_cases_expected":645}\n' \
+              "${pyver}" "${{ github.sha }}" "${{ github.run_id }}" "${{ github.event_name }}"
+            echo '```'
+          } >> "$summary"
+          for round in 1 2 3; do
+            echo "===== regression round ${round}/3 (Python 3.11) ====="
+            out="${RUNNER_TEMP}/verify-round-${round}.log"
+            {
+              echo ""
+              echo "### Round ${round}/3"
+              echo ""
+              echo '```text'
+            } >> "$summary"
+            python scripts/run_all_tests.py 2>&1 | tee -a "$summary" "$out"
+            python scripts/run_v24_tests.py 2>&1 | tee -a "$summary" "$out"
+            echo '```' >> "$summary"
+            full_total="$(grep -m1 '^TOTAL:' "$out" || true)"
+            v24_total="$(grep -m1 '^V24 TOTAL:' "$out" || true)"
+            echo "::notice title=verify-round-${round}::round=${round} ${full_total} ${v24_total}"
+          done
+          echo "All 3 rounds completed with zero failures (set -euo pipefail)." >> "$summary"
+          echo "::notice title=verify-done::all 3 rounds passed with zero failures"
+      - name: Dry-run scan against real tasks
+        run: python scripts/ai_team_poll.py --root . --dry-run
+
+  stress:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm Python 3.11 runtime
+        run: python --version
+      - name: Independent stress validation (100 concurrency + 10 regression, Python 3.11)
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="$GITHUB_STEP_SUMMARY"
+          pyver="$(python --version 2>&1)"
+          echo "::notice title=stress-meta::commit=${{ github.sha }} run=${{ github.run_id }} event=${{ github.event_name }} python=${pyver} concurrency_runs=100 regression_runs=10"
+          {
+            echo "## stress 独立压力验证（Python 3.11）"
+            echo ""
+            echo "- commit: ${{ github.sha }}"
+            echo "- run_id: ${{ github.run_id }}"
+            echo "- event: ${{ github.event_name }}"
+            echo "- python: ${pyver}"
+            echo ""
+            echo '```json'
+            printf '{"job":"stress","python":"%s","commit":"%s","run_id":"%s","event":"%s","concurrency_runs_expected":100,"regression_runs_expected":10}\n' \
+              "${pyver}" "${{ github.sha }}" "${{ github.run_id }}" "${{ github.event_name }}"
+            echo '```'
+            echo ""
+            echo '```text'
+          } >> "$summary"
+          out="${RUNNER_TEMP}/stress-validation.log"
+          python scripts/run_stress_validation.py \
+            --concurrency-runs 100 \
+            --regression-runs 10 \
+            --out-dir "${RUNNER_TEMP}/round3-stress-ci" 2>&1 | tee -a "$summary" "$out"
+          echo '```' >> "$summary"
+          stress_summary="$(grep -m1 '^SUMMARY:' "$out" || true)"
+          echo "::notice title=stress-summary::${stress_summary}"
+
+  queue:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build queue (check only, never executes tasks)
+        id: poll
+        run: python scripts/ai_team_poll.py --root .
+      - name: Commit state only when the queue actually changed
+        if: steps.poll.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Only the two files the producer can legitimately change. Never
+          # stage the whole state dir: a concurrent consumer write to
+          # processed.json/baseline.json must not be committed by this job.
+          git add -- automation/state/queue.json automation/state/health.json
+          if git diff --cached --quiet; then
+            echo "No staged changes"
+          else
+            git commit -m "chore(auto): refresh AI team task queue"
+            git push
+          fi
+      # A failing poll exits 1, so every default step above is skipped and the
+      # health/error writes would die with the runner. That made the 3-strike
+      # breaker and errors.md permanently unverifiable in production.
+      #
+      # The persistence script recomputes the breaker from the REMOTE tip on
+      # every attempt and stages ONLY errors.md + health.json. A rejected push
+      # is retried with a fresh read, so two concurrent failures cannot lose
+      # each other's increment or overwrite queue.json / processed.json.
+      - name: Persist failure state (CAS retry, two files only)
+        if: failure()
+        env:
+          FAILURE_MESSAGE: ${{ steps.poll.outputs.failure_message }}
+        run: |
+          message="${FAILURE_MESSAGE:-poll step failed without a reason}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python scripts/persist_failure.py --root . --branch main --message "$message"
