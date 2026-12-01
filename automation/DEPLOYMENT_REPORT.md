@@ -203,3 +203,12 @@ Pull Request：**https://github.com/850089545-cmyk/AIteam20261129/pull/6**（bas
 - 并发测试是**离线仿真**：用真实线程和 git blob sha 模拟 GitHub 409，但没有对 GitHub API 发起真实并发写入。第 5 节「GitHub API 层 `create_or_update_file` 带 sha 的 409 行为」仍为**未实测**。
 - 第 5 节其余未验证项全部保持原状：`schedule` 定时触发、`queue` 作业写队列 + 自动提交、WorkBuddy 自动化首次实际执行、端到端任务执行，仍为**未验证**。
 - **总体结论仍是「部分启用」**，不得因并发测试通过而标为已上线。本轮并发验证只是逻辑层证据，等待用户的最终上线审核。
+
+## 10. 消费者指令 v2 与失败持久化（2026-11-30 08:55 UTC 追加，不追溯改写第 1-9 节）
+
+- 新增 `automation/AUTOMATION_PROMPT.md` v2 指令：claims 领取与清理、队列/任务/台账三类 blob sha CAS、状态终点「待审核」、结果只新增、失败分支与 10 条不变式。**未部署**，自动化仍跑 v1、仍只读 main。
+- 新增 `automation/PROTOCOL_FIXES.md`：9 项协议不一致及修复；其中 F5 是真实缺陷——失败时 `run()` 退出 1 导致 `errors.md` / `health.json` 无法提交，3 次熔断在生产中永远不会达成。workflow 新增 `if: failure()` 的持久化步骤（本轮唯一一处 workflow 改动，需所有者单独复核）。
+- 脚本：`run()` 在 `baseline.json` / `processed.json` 缺失时拒绝扫描；新增 `--reset-failures` 与 `paused_at`；离线测试 30 → 33，全部通过。
+- PR 测试分支真实 API 验证：模拟任务完成领取 → 进行中 → 结果 → 待审核 → 台账 → 清 claim 全链路；3 次过期 sha 写入被 GitHub 真实 409 拒绝；队列 v0→…→12，最终 `items/blocked/claims` 全空；无删除、无对 main 已有文件的修改。
+- 失败持久化语义由 `breaker_harness.py` 在真实 git + bare origin 上回放 workflow 原步骤验证：旧行为丢失，新行为 3 次失败、暂停与重置均可在重克隆后读到。
+- **总体仍为「部分启用」**：schedule、queue 作业、v2 自动化真实驱动、真实业务任务链路仍未验证。完整证据与未验证清单见 `automation/PROMPT_V2_TEST_REPORT.md`。

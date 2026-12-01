@@ -6,6 +6,8 @@
 - 性质：只读核查；未改自动化指令、未创建测试任务、未合并 PR、未改 main、未改 workflows、未删除文件、未建令牌或密钥。
 - 本文件不追溯改写 DEPLOYMENT_REPORT.md 第 1-9 节；第 5 节列出历史状态更正。
 
+> **后续修订（2026-11-30 08:55 UTC）**：本审计结论描述的是 v1 指令，**当时**的结论仍然有效。本轮已产出 v2 指令 `automation/AUTOMATION_PROMPT.md` 并在 PR 测试分支完成协议验证，但 v2 **未部署**，现有自动化仍执行 v1、仍只读 main。修复清单见 `automation/PROTOCOL_FIXES.md`，验证报告见 `automation/PROMPT_V2_TEST_REPORT.md`。请勿把本审计中的「缺失」解读为当前仓库代码缺失。
+
 ## 1. 真实运行记录（已核实，非推测）
 
 | 项 | 事实 | 证据 |
