@@ -1,9 +1,10 @@
 {
-  "consecutive_failures": 3,
-  "paused": true,
+  "consecutive_failures": 0,
+  "paused": false,
   "max_consecutive_failures": 3,
   "policy": "A failed poll is recorded once in errors.md and never retried in the same run. After 3 consecutive failures paused becomes true and all scans stop until a human resets this file.",
   "last_failure_at": "2026-11-30T08:42:00Z",
   "last_error": "boundary_blocked: task asks to modify .github/workflows/",
-  "paused_at": "2026-11-30T08:42:00Z"
+  "reset_at": "2026-11-30T08:50:00Z",
+  "reset_reason": "end of prompt-v2 selftest"
 }
