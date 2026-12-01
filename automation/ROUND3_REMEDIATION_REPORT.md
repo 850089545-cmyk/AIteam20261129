@@ -1,0 +1,137 @@
+# PR #6 第三轮整改报告（Muse 第二轮审核后｜2026-12-01）
+
+- 仓库：`850089545-cmyk/AIteam20261129`｜分支：`automation/plan-a-poll`（**仅此分支**）
+- PR #6：`open` / `merged=false` / `mergeable_state=clean`；**未合并、未改 `main`、未部署 v2.2、未部署 v2.3**
+- 执行体：WorkBuddy，普通聊天窗口（非每小时自动化）；远端写入仅经已连接的 GitHub 连接器
+- 现有每小时自动化 `fe517472-…`：**PAUSED**，prompt 正文仍为 **v2**、未改动、未重新启用；本轮未创建、未修改任何自动化
+- 边界：未改 `.github/workflows/`、未切换生产 `CONFIG.md`、未改仓库设置/权限/Secrets、未删除或移动任何文件、未调用付费 API、未使用或写入密钥、未执行任何真实业务任务
+
+> **前置说明（不得略过）**：仓库、PR、Issue、代码搜索、历史会话、知识库与本地工作区中，**没有 Muse 首轮 P1–P7 原文，也没有第二轮正式审核报告与 C1–C5 原文**（完整检索证据见 `MUSE_ROUND1_P1_P7_ARCHIVE.md` 第 1 节、`MUSE_ROUND2_REPORT_ARCHIVE.md` 第 1 节）。本轮归档了 **GPT 总负责人指令逐字原文** 作为唯一可获得的权威书面载体，并建立了明确标注「**推定、非原文、待补正**」的 P1–P7 与 C1–C5 映射。**所有已给出的硬指标按上限执行，未降低任何验收标准**；若 Muse 正式标准更严，须补交原文后补做验证，本轮结论不视为已通过该正式标准。
+
+---
+
+## 0. 六项指令逐条结论
+
+| # | GPT 第三轮指令 | 结论 | 主要交付 |
+|---|---|---|---|
+| 1 | 修复并发测试 harness，必须使用原始快照 SHA 做 CAS；并发专项连续 ≥100 次、完整回归连续 ≥10 次、零失败 | **已完成** | `scripts/cas_harness.py`；修复 2 处旧 harness；`scripts/run_stress_validation.py`；压力日志 |
+| 2 | 补齐 `recovered_after_failed` 收尾（结果确认/台账更新/claim 清理/重复执行防护） | **已完成** | `recovered_failed_closeout_plan()` + `apply_recovered_failed_closeout()`；9 项专项测试 |
+| 3 | 心跳间隔、续期上限、超时退出；每次尝试唯一 `run_id`；保持结果幂等 | **已完成** | 600s / 12 次 / 18000s / `timeout_exit`；`new_run_id()`（UUID4）；`scope_id` 稳定；结果路径按 `(path, blob_sha)` |
+| 4 | 完整可独立运行 v2.3 prompt + 对应 CONFIG 草案，**不得部署** | **已完成（未部署）** | `AUTOMATION_PROMPT_V23_FULL.md`（12,000+ 字符，自包含）；`CONFIG_V23_DRAFT.md` |
+| 5 | 归档 Muse 首轮 P1–P7 原文与第二轮审核报告，建立逐项证据映射 | **已如实归档 + 标注原文缺失** | `MUSE_ROUND1_P1_P7_ARCHIVE.md`、`MUSE_ROUND2_REPORT_ARCHIVE.md`、`ROUND3_EVIDENCE_MAP.md` |
+| 6 | 按 C1–C5 逐项提供验收证据，不得降低标准 | **已逐项提供（推定分组、待补正）** | 见本报告 §1 与 `ROUND3_EVIDENCE_MAP.md §2` |
+
+---
+
+## 1. C1–C5 逐项验收证据（严格口径）
+
+| 推定项 | 验收标准（未降低） | 实际结果 | 证据 |
+|---|---|---|---|
+| **C1** | 并发 harness 必须 CAS 在**原始快照 SHA**；并发专项连续 ≥100 次；完整回归连续 ≥10 次；**零失败** | 并发专项 **100/100 轮零失败**；完整回归 **10/10 轮零失败**；累计用例执行数见 §2 | `automation/state/round3-logs/ROUND3_STRESS_LOG.md`、`round3_stress.json`（含 SHA-256）、`scripts/cas_harness.py` |
+| **C2** | `recovered_after_failed` 四件套全覆盖 | 结果确认（只读、不新建/删除）、台账更新（幂等、不覆盖成功条目）、claim 清理（只清自己）、重复执行防护（`ledger_blocks()=True` 且 `gate_decision()!=execute`）——**9 项测试逐项通过** | `scripts/ai_team_poll.py:1070-1180`、`scripts/ai_team_round3_test.py::RecoveredAfterFailedCloseout` |
+| **C3** | 心跳间隔 / 续期上限 / 超时退出 / 唯一 `run_id` / 结果幂等 | 600s 间隔、12 次上限、18000s 绝对超时、`timeout_exit` 终态不重试；50 次尝试 **50 个不同 run_id**；20 次尝试 **1 个结果路径**；超时判定优先于 stale | `scripts/ai_team_poll.py:54-89, 830-930`、`scripts/ai_team_round3_test.py::LeasePolicyAndIdentity`、`ai_team_remediation_test.py::LeaseRenewal` |
+| **C4** | 完整可独立运行 v2.3 prompt + 配套 CONFIG 草案，**均不部署** | 自包含 prompt（I1–I13、第 0–7 步、摘要模板、硬边界）与 CONFIG 草案均已交付并通过静态契约测试；生产 `CONFIG.md`、`.github/workflows/` **逐字未改**；自动化 `PAUSED` | `AUTOMATION_PROMPT_V23_FULL.md`、`CONFIG_V23_DRAFT.md`、`ai_team_round3_test.py::StandaloneV23Documents` |
+| **C5** | 归档 + 逐项证据映射 + 代码/测试日志/提交 SHA/整改报告全部写入 GitHub | 两轮归档、映射表、压力日志、本报告、PR #6 评论全部落 `automation/plan-a-poll`；提交 SHA 见 §3 | 本文件、`ROUND3_EVIDENCE_MAP.md`、`automation/state/round3-logs/*` |
+
+**负向对照（C1 的关键证据）**：`ai_team_round3_test.py::test_negative_control_current_sha_protocol_is_defective` 证明旧的「写时重读当前 sha」协议会让两个消费者**同时成功**（无 409、`writes=2`、`conflicts=[]`）；修复后的 `SnapshotStore.cas_write()` 只接受 `read()` 返回的不可变 `Snapshot`，伪造 sha 抛 `ForgedSha`、过期 sha 抛 `StaleSnapshot` 且零写入。两处旧并发用例（`pr6_offline_audit_test.py::IsolatedConcurrency`、`ai_team_remediation_test.py::test_concurrent_claims_have_exactly_one_winner`）已改用统一 harness 与读/写双屏障。
+
+---
+
+## 2. 测试与压力验证结果
+
+**逐模块数量（`python scripts/run_all_tests.py`）**
+
+| 模块 | 数量 | 说明 |
+|---|---|---|
+| `scripts/ai_team_poll_test.py` | 45 | 生产者 / CAS / 并发 / 失败熔断 |
+| `scripts/ai_team_recovery_test.py` | 24 | 未来时间戳租约 / 恢复候选 / 幂等门禁 |
+| `scripts/pr6_offline_audit_test.py` | 16 | 交付契约 / 本地 bare git 回放 / 原始快照 CAS |
+| `scripts/ai_team_remediation_test.py` | **18**（+2） | 隔离 / 心跳策略 / 超时终态 / 中断恢复 |
+| `scripts/ai_team_round3_test.py` | **29**（本轮新增） | 原始快照 CAS（含负向对照）/ 收尾 / 唯一 run_id / 文档契约 |
+| **合计** | **132 / 132 通过，0 失败** | |
+
+**压力验证（`python scripts/run_stress_validation.py --concurrency-runs 100 --regression-runs 10`）**
+
+- 并发专项：**连续 100 次、零失败**（每轮 20 项，累计 **2000 次用例执行**；每轮新建 suite，真实重跑线程竞态；含 100× in-process 原始快照 CAS 回放用例）
+- 完整回归：**连续 10 次、零失败**（每轮 132 项，累计 **1320 次用例执行**）
+- 实测环境：Python `3.13.14` / `Windows-11-10.0.26100-SP0`；起 `2026-12-01T10:52:51Z`、止 `2026-12-01T10:55:01Z`，总耗时 `130.594s`
+- 日志 SHA-256：`27ebec39be9ea6fe1be020225c3064c5317b9500ef776557c1dbe20567086582`
+- 逐轮用例数 / 失败数 / 耗时、Python 版本、平台、起止 UTC、日志 SHA-256 全部记录在 `automation/state/round3-logs/round3_stress.json` 与 `ROUND3_STRESS_LOG.md`
+- 脚本对 `--concurrency-runs < 100` 或 `--regression-runs < 10` **直接拒绝执行**（退出码 2），防止后续有人悄悄降低标准
+- 任一失败轮次使进程返回非零，可直接用于未来经批准的 CI 步骤
+
+**真实任务 dry-run（只读零写入）**：`python scripts/ai_team_poll.py --root . --dry-run` → `items=[]`、`blocked=[]`、`claims=[]`、`payload_unchanged=True`，历史任务 0 入队。
+
+---
+
+## 3. 代码、日志与提交 SHA
+
+本轮落库文件（`automation/plan-a-poll`）：
+
+| 类别 | 文件 |
+|---|---|
+| 新增脚本 | `scripts/cas_harness.py`、`scripts/ai_team_round3_test.py`、`scripts/run_stress_validation.py` |
+| 修改脚本 | `scripts/ai_team_poll.py`、`scripts/claim_lease_v22.py`、`scripts/ai_team_remediation_test.py`、`scripts/pr6_offline_audit_test.py`、`scripts/run_all_tests.py` |
+| 新增文档 | `automation/AUTOMATION_PROMPT_V23_FULL.md`、`automation/CONFIG_V23_DRAFT.md`、`automation/MUSE_ROUND1_P1_P7_ARCHIVE.md`、`automation/MUSE_ROUND2_REPORT_ARCHIVE.md`、`automation/ROUND3_EVIDENCE_MAP.md`、`automation/ROUND3_REMEDIATION_REPORT.md` |
+| 测试日志 | `automation/state/round3-logs/ROUND3_STRESS_LOG.md`、`automation/state/round3-logs/round3_stress.json` |
+
+**提交 SHA**：见下方「本批次提交」小节（落库后回填，不虚构）。
+
+<!-- COMMIT_SHA_TABLE -->
+
+---
+
+## 4. 关键代码位置索引
+
+| 位置 | 内容 |
+|---|---|
+| `scripts/cas_harness.py:40-170` | `Snapshot` 不可变对、`SnapshotStore.cas_write()`（只接受读到的 Snapshot）、`cas_write_current_sha()` 负向对照、`two_phase_race()` 读/写双屏障、`assert_single_winner()` |
+| `scripts/ai_team_poll.py:54-89` | `HEARTBEAT_INTERVAL_SECONDS=600`、`MAX_LEASE_RENEWALS=12`、`MAX_TASK_RUNTIME_SECONDS=18000`、`TIMEOUT_REASON` |
+| `scripts/ai_team_poll.py:785-810` | `execution_identity()`（稳定 scope）与 `new_run_id()`（每次尝试唯一，UUID4） |
+| `scripts/ai_team_poll.py:830-900` | `heartbeat_due()` / `renewal_budget_exhausted()` / `runtime_exceeded()` / `lease_policy_decision()`（超时优先于 stale）/ `heartbeat_claim(enforce_policy=True)` |
+| `scripts/ai_team_poll.py:811-828, 858-877` | 领取与接管写入 `run_id` / `scope_id` / `started_at` / `renew_count=0` 与策略常量 |
+| `scripts/ai_team_poll.py:930-1000` | `gate_decision()` 门禁顺序（进行中优先） |
+| `scripts/ai_team_poll.py:1000-1180` | `recovered_failed_closeout_plan()` / `write_json_payload()` / `apply_recovered_failed_closeout()` |
+| `automation/AUTOMATION_PROMPT_V23_FULL.md` | 完整自包含 v2.3 指令（I1–I13、§3.3 收尾、§6 心跳策略、§11 摘要模板） |
+| `automation/CONFIG_V23_DRAFT.md` | v2.3 配置草案（明确「不切换生产 CONFIG」） |
+
+---
+
+## 5. 需所有者 / GPT 授权、本轮一律未执行
+
+1. 把 `scripts/run_all_tests.py` / `run_stress_validation.py` 接入 `.github/workflows/`（**需改 workflow，硬边界要求先提方案等批准**；上一轮已提交单行方案，本轮仍未应用）。
+2. 把现有每小时自动化的 prompt 从 v2 切换为 v2.3，或重新启用该自动化（本轮仅保持 `PAUSED`，未改 prompt）。
+3. 把生产 `automation/CONFIG.md` 同步为 v2.3（本轮只新增草案，生产 CONFIG 逐字未改）。
+4. 合并 PR #6。
+5. 给两份旧结果文件补 `task=` / `blob_sha=` 标记（涉及覆盖历史结果文件）。
+6. Muse 自动审核立项：产品身份与调用通道、外部/付费调用、独立自动化、写入白名单扩展到 `review.json`/`reviews/`、审核规则批准、数据外发授权、对 GPT 的反馈通道。
+7. 补交 Muse 首轮 P1–P7 与第二轮正式报告（含 C1–C5）书面原文。
+
+---
+
+## 6. 明确未验证 / 未做（不得标为通过）
+
+- v2.3 prompt 与 CONFIG 草案**未部署**；v2.2 亦未部署；生产 CONFIG **未切换**；自动化仍 `PAUSED`。
+- `.github/workflows/` **未改**；统一测试入口与 100/10 压力验证**尚未接入 CI**；本轮压力验证为**本地离线执行**（Python 3.13 / Windows），非 GitHub Actions runner。
+- 真实 `schedule` Actions run、`queue` 作业写队列、自动化本体真实驱动、真实业务任务链路、真实 GitHub API 同毫秒双写、真实 API 层 `recovered_after_failed` 收尾链路、真实长任务心跳链路——**全部未验证**。
+- Muse 自动审核**未实现**（另行立项）；PR #6 仍是 0 条正式 review、0 条 review thread；Muse 第三轮独立审核结论尚未产生。
+- Muse 两轮审核原文不可得，P1–P7 / C1–C5 均为**推定映射、待补正**；本报告不声称已按 Muse 原文验收通过。
+
+---
+
+## 7. 边界自查
+
+- 仅写入 `automation/plan-a-poll`：**未合并 PR、未改 `main`、未改 `.github/workflows/`、未切换生产 CONFIG、未部署 v2.2/v2.3**。
+- **未删除、未移动、未覆盖任何已有任务文件 / 结果文件 / 历史报告**；无 Git 删除类型变更（本次全部为新增 + 修改）。
+- 未改仓库设置、协作权限、分支保护、Secrets；未调用付费 API、未对外发送、未使用或写入密钥。
+- 未执行分配给 Grok / DeepSeek / Muse 的任务；未重跑历史任务；未使用真实业务任务（全部为临时目录 + 内存 CAS + 本地 bare git 的离线仿真）。
+- 未创建或修改任何自动化；现有每小时自动化保持 `PAUSED`、prompt 正文保持 v2。
+- 所有验证均为离线隔离环境；不得据此声称「已上线」「CI 已接入」或「Muse 已通过」。
+
+---
+
+## 8. 交回 Muse 第三轮独立审核
+
+1. 请 GPT 补交 **Muse 首轮 P1–P7 与第二轮正式报告（含 C1–C5）书面原文**；若与推定映射有出入，须补正映射并重跑对应测试。
+2. 建议 Muse 第三轮重点核查：`cas_harness.py` 是否真的强制原始快照 SHA（含负向对照）、`recovered_after_failed` 四项收尾是否完整且幂等、唯一 `run_id` 与结果幂等是否解耦、心跳/续期/超时的判定顺序、100/10 次连续零失败日志的真实性与 SHA-256、完整 v2.3 prompt 是否自包含且未部署、本报告所有「未验证」条目是否与事实一致。
+3. 审核通过前 PR #6 保持 `open / 未合并`，每小时自动化保持 `PAUSED`。
