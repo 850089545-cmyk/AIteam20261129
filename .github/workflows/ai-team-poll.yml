@@ -30,7 +30,7 @@ jobs:
   verify:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,12 +38,76 @@ jobs:
           python-version: '3.11'
       - name: Confirm Python 3.11 runtime
         run: python --version
-      - name: Full offline regression (all 6 modules via run_all_tests.py)
-        run: python scripts/run_all_tests.py
-      - name: v2.4 review-integration suite (separate runner, Python 3.11)
-        run: python scripts/run_v24_tests.py
+      - name: Three consecutive full regressions (170 + 45 = 215 per round, Python 3.11)
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="$GITHUB_STEP_SUMMARY"
+          {
+            echo "## verify 三轮完整回归（Python 3.11）"
+            echo ""
+            echo "- commit: ${{ github.sha }}"
+            echo "- run_id: ${{ github.run_id }}"
+            echo "- event: ${{ github.event_name }}"
+            echo "- python: $(python --version 2>&1)"
+            echo ""
+            echo '```json'
+            printf '{"job":"verify","python":"%s","commit":"%s","run_id":"%s","event":"%s","rounds_expected":3,"cases_per_round_expected":215,"total_cases_expected":645}\n' \
+              "$(python --version 2>&1)" "${{ github.sha }}" "${{ github.run_id }}" "${{ github.event_name }}"
+            echo '```'
+          } >> "$summary"
+          for round in 1 2 3; do
+            echo "===== regression round ${round}/3 (Python 3.11) ====="
+            {
+              echo ""
+              echo "### Round ${round}/3"
+              echo ""
+              echo '```text'
+            } >> "$summary"
+            python scripts/run_all_tests.py 2>&1 | tee -a "$summary"
+            python scripts/run_v24_tests.py 2>&1 | tee -a "$summary"
+            echo '```' >> "$summary"
+          done
+          echo "All 3 rounds completed with zero failures (set -euo pipefail)." >> "$summary"
       - name: Dry-run scan against real tasks
         run: python scripts/ai_team_poll.py --root . --dry-run
+
+  stress:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm Python 3.11 runtime
+        run: python --version
+      - name: Independent stress validation (100 concurrency + 10 regression, Python 3.11)
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="$GITHUB_STEP_SUMMARY"
+          {
+            echo "## stress 独立压力验证（Python 3.11）"
+            echo ""
+            echo "- commit: ${{ github.sha }}"
+            echo "- run_id: ${{ github.run_id }}"
+            echo "- event: ${{ github.event_name }}"
+            echo "- python: $(python --version 2>&1)"
+            echo ""
+            echo '```json'
+            printf '{"job":"stress","python":"%s","commit":"%s","run_id":"%s","event":"%s","concurrency_runs_expected":100,"regression_runs_expected":10}\n' \
+              "$(python --version 2>&1)" "${{ github.sha }}" "${{ github.run_id }}" "${{ github.event_name }}"
+            echo '```'
+            echo ""
+            echo '```text'
+          } >> "$summary"
+          python scripts/run_stress_validation.py \
+            --concurrency-runs 100 \
+            --regression-runs 10 \
+            --out-dir "${RUNNER_TEMP}/round3-stress-ci" 2>&1 | tee -a "$summary"
+          echo '```' >> "$summary"
 
   queue:
     if: github.event_name == 'schedule'
