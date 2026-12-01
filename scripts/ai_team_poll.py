@@ -26,7 +26,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 OWNER_ALLOWED = "WorkBuddy"
@@ -55,6 +55,21 @@ CLAIM_TTL_SECONDS = 7200
 # A missing baseline silently disables the "historical tasks never run" rule and
 # a missing ledger silently disables dedupe. Both are refused, not defaulted.
 REQUIRED_STATE = ("baseline.json", "processed.json")
+
+# ---------------------------------------------------------------------------
+# v2.3 remediation (PR #6 Muse review) - single source of truth for the
+# claim protocol. scripts/claim_lease_v22.py is now a compatibility shim that
+# re-exports these definitions, so there is exactly ONE implementation.
+# ---------------------------------------------------------------------------
+# A UTC+8 host once wrote "12:22:00Z" while real UTC was ~06:55Z. A future
+# claimed_at must not pin the lease for the whole offset; anything beyond a
+# small clock-skew tolerance is treated as stale so recovery stays reachable.
+CLOCK_SKEW_TOLERANCE_SECONDS = 300
+# Simulated / self-test artifacts are NEVER allowed into the production queue:
+# not by owner, not by status, not even with an explicit opt-in line.
+SELFTEST_PREFIXES = ("zz-selftest-", "selftest-", "_selftest-", "zz-mock-", "mock-")
+SELFTEST_DIR_MARKERS = ("/selftest/", "/__selftest__/", "/mocks/")
+SELFTEST_REASON = "selftest_isolated"
 
 
 def now_iso() -> str:
@@ -212,7 +227,12 @@ def claim_is_stale(
     if at is None:
         return True
     now = now or datetime.now(timezone.utc)
-    return (now - at).total_seconds() >= ttl
+    age = (now - at).total_seconds()
+    # A future claimed_at (UTC+8 wall clock mislabelled "Z") must NOT be a
+    # live lease: it used to make renewal/takeover impossible for hours.
+    if age < -CLOCK_SKEW_TOLERANCE_SECONDS:
+        return True
+    return age >= ttl
 
 
 def classify_claim(
@@ -382,6 +402,13 @@ def scan(root: Path) -> dict:
         str(item.get("path")): str(item.get("blob_sha", ""))
         for item in baseline.get("files", [])
     }
+    # Defense in depth: entries marked never_queue stay historical even if a
+    # human edits the status back to 待办 or adds an opt-in line.
+    locked = {
+        str(item.get("path"))
+        for item in baseline.get("files", [])
+        if item.get("never_queue") is True
+    }
     done = {
         (str(item.get("path")), str(item.get("blob_sha")))
         for item in processed.get("items", [])
@@ -396,6 +423,15 @@ def scan(root: Path) -> dict:
         rel = path.relative_to(root).as_posix()
         if path.name.lower() == "readme.md":
             skipped.append({"path": rel, "reason": "readme_not_a_task"})
+            continue
+
+        # Isolation runs BEFORE owner/status/baseline checks: an isolation
+        # breach must never depend on how the mock task was edited.
+        if is_selftest_path(rel):
+            skipped.append({"path": rel, "reason": SELFTEST_REASON})
+            continue
+        if rel in locked:
+            skipped.append({"path": rel, "reason": "historical_baseline_locked"})
             continue
 
         text = path.read_text(encoding="utf-8")
@@ -662,6 +698,232 @@ def main() -> int:
         print("reset: " + json.dumps(state, ensure_ascii=False) if state else "reset: no health.json")
         return 0
     return run(root, args.dry_run, args.expect_revision)
+
+
+# ===========================================================================
+# v2.3 unified claim protocol - single source of truth
+# scripts/claim_lease_v22.py re-exports these names; no second implementation.
+# ===========================================================================
+
+def is_selftest_path(rel: str) -> bool:
+    """True for simulated task artifacts that must never enter the queue."""
+    normalized = "/" + str(rel).replace("\\", "/").lower()
+    name = Path(rel).name.lower()
+    return name.startswith(SELFTEST_PREFIXES) or any(
+        marker in normalized for marker in SELFTEST_DIR_MARKERS
+    )
+
+
+def locked_baseline_paths(baseline: dict) -> set[str]:
+    return {
+        str(item.get("path"))
+        for item in baseline.get("files", [])
+        if item.get("never_queue") is True
+    }
+
+
+def ledger_status(processed: dict, path: str, blob_sha: str) -> str | None:
+    """One ledger predicate shared by producer and consumer.
+
+    A missing status means an old-format successful entry (backwards
+    compatible); status=failed also blocks, because a failed task must never
+    be re-triggered automatically.
+    """
+    for item in processed.get("items", []):
+        if (str(item.get("path")), str(item.get("blob_sha"))) == (path, blob_sha):
+            return str(item.get("status", "executed"))
+    return None
+
+
+def ledger_blocks(processed: dict, path: str, blob_sha: str) -> bool:
+    return ledger_status(processed, path, blob_sha) is not None
+
+
+def recovery_candidates(
+    queue: dict, worker: str,
+    now: datetime | None = None, ttl: int = CLAIM_TTL_SECONDS,
+) -> list[dict]:
+    """Rebuild candidates from residual claims when a run was interrupted.
+
+    The producer's preserve_claims() removes claimed tasks from items, so the
+    queue after a crash is items=[] + a claim. Never returns another worker's
+    LIVE lease; de-duplicates by (path, blob_sha) so a malformed queue cannot
+    produce two candidates for one task (I3).
+    """
+    queued = {
+        (str(i.get("path")), str(i.get("blob_sha"))) for i in queue.get("items", [])
+    }
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in active_claims(queue):
+        path, blob_sha = str(item.get("path")), str(item.get("blob_sha"))
+        key = (path, blob_sha)
+        if key in queued or key in seen:
+            continue
+        seen.add(key)
+        kind = classify_claim(queue, path, blob_sha, worker, now, ttl)
+        if kind in ("none", "other_fresh"):
+            continue
+        out.append({"path": path, "blob_sha": blob_sha,
+                    "source": "residual_claim", "claim_class": kind})
+    return out
+
+
+def build_candidates(
+    queue: dict, worker: str,
+    now: datetime | None = None, ttl: int = CLAIM_TTL_SECONDS,
+) -> list[dict]:
+    """CANDIDATES = Q_ITEMS ∪ recovery_candidates(Q_CLAIMS) (v2.2 §2.1)."""
+    items = [
+        {"path": str(i.get("path")), "blob_sha": str(i.get("blob_sha")),
+         "source": "queue_item"}
+        for i in queue.get("items", [])
+    ]
+    return items + recovery_candidates(queue, worker, now, ttl)
+
+
+def execution_identity(worker: str, path: str, blob_sha: str) -> str:
+    """Stable unique execution id: one (worker, path, blob_sha) == one run."""
+    raw = f"{worker}|{path}|{blob_sha}".encode("utf-8")
+    return "run-" + hashlib.sha256(raw).hexdigest()[:16]
+
+
+def lease_expiry(stamp: str, ttl: int = CLAIM_TTL_SECONDS) -> str:
+    parsed = parse_ts(stamp)
+    if parsed is None:
+        return stamp
+    return (parsed + timedelta(seconds=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def deterministic_result_path(path: str, blob_sha: str) -> str:
+    """Idempotent result name: no second result file for the same task sha."""
+    return f"results/{Path(path).stem}-{blob_sha[:12]}.md"
+
+
+def find_claim_index(claims: list[dict], path: str, blob_sha: str) -> int | None:
+    return next(
+        (i for i, c in enumerate(claims)
+         if (str(c.get("path")), str(c.get("blob_sha"))) == (path, blob_sha)),
+        None,
+    )
+
+
+def claim_task_with_identity(
+    queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None
+) -> dict | None:
+    """Claim + unique run id + lease expiry, CAS-persisted by the caller."""
+    out = claim_task(queue, path, blob_sha, worker, at)
+    if out is None:
+        return None
+    stamp = at or now_iso()
+    claims = active_claims(out)
+    idx = find_claim_index(claims, path, blob_sha)
+    if idx is None:
+        return None
+    claims[idx] = {**claims[idx],
+                   "run_id": execution_identity(worker, path, blob_sha),
+                   "lease_expires_at": lease_expiry(stamp),
+                   "renew_count": 0}
+    return {**out, "claims": claims}
+
+
+def heartbeat_claim(
+    queue: dict, path: str, blob_sha: str, worker: str, run_id: str,
+    at: str | None = None, ttl: int = CLAIM_TTL_SECONDS,
+) -> dict | None:
+    """Long task renews its OWN lease; prevents premature takeover.
+
+    A different worker, or the same worker with a different run id, cannot
+    refresh this lease. Each renewal is counted and timestamped for audit.
+    """
+    claims = active_claims(queue)
+    idx = find_claim_index(claims, path, blob_sha)
+    if idx is None:
+        return None
+    entry = claims[idx]
+    if str(entry.get("worker", "")) != worker:
+        return None
+    expected = entry.get("run_id") or execution_identity(worker, path, blob_sha)
+    if expected != run_id:
+        return None
+    stamp = at or now_iso()
+    claims[idx] = {**entry,
+                   "claimed_at": stamp,
+                   "last_heartbeat_at": stamp,
+                   "lease_expires_at": lease_expiry(stamp, ttl),
+                   "renew_count": int(entry.get("renew_count", 0)) + 1}
+    return {**queue, "version": int(queue.get("version", 0)) + 1, "claims": claims}
+
+
+def takeover_claim_with_identity(
+    queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None,
+    now: datetime | None = None, ttl: int = CLAIM_TTL_SECONDS,
+) -> dict | None:
+    """Take over an EXPIRED foreign claim and start a fresh unique run."""
+    out = takeover_claim(queue, path, blob_sha, worker, at, now, ttl)
+    if out is None:
+        return None
+    stamp = at or now_iso()
+    claims = active_claims(out)
+    idx = find_claim_index(claims, path, blob_sha)
+    if idx is None:
+        return None
+    claims[idx] = {**claims[idx],
+                   "run_id": execution_identity(worker, path, blob_sha),
+                   "lease_expires_at": lease_expiry(stamp, ttl),
+                   "renew_count": 0}
+    return {**out, "claims": claims}
+
+
+def cleanup_own_claim(
+    queue: dict, path: str, blob_sha: str, worker: str, run_id: str | None = None
+) -> dict | None:
+    """Remove exactly ONE claim: mine, with my run id; never another worker's.
+
+    Legacy claims without run_id are still removable by their own worker so a
+    pre-v2.3 residual claim can always be converged.
+    """
+    claims = active_claims(queue)
+    idx = find_claim_index(claims, path, blob_sha)
+    if idx is None or str(claims[idx].get("worker", "")) != worker:
+        return None
+    if run_id is not None and claims[idx].get("run_id") not in (None, run_id):
+        return None
+    remaining = [c for i, c in enumerate(claims) if i != idx]
+    return {**queue, "version": int(queue.get("version", 0)) + 1,
+            "claims": remaining}
+
+
+def gate_decision(
+    candidate: dict, text: str, root: Path, processed: dict | None = None
+) -> str:
+    """v2.3 §4.1 idempotency gates, CORRECTED ORDER.
+
+    v2.2 evaluated content_changed (#4) before resume_in_progress (#5). A
+    crash after the status write always changes the file sha, so gate #4 won
+    and the task was orphaned in 进行中 with no claim and no queue item.
+    Here 进行中 is checked FIRST, so an interrupted run resumes; the
+    content_changed branch is only reachable for a genuinely edited 待办 file,
+    which the producer CAN re-enqueue with the new sha.
+    """
+    path, claim_sha = candidate["path"], candidate["blob_sha"]
+    status = read_field(text, STATUS_FIELDS)
+    terminal = status in ("待审核", "已完成") or status.startswith("失败")
+    state = ledger_status(processed or {"items": []}, path, claim_sha)
+    if state is not None:
+        return "recovered_after_failed" if state == "failed" else "recovered_after_execute"
+    if find_prior_result(root, path, claim_sha):
+        return "recovered_after_result"
+    if terminal:
+        return "recovered_after_terminal"
+    if status == "进行中":
+        return "resume_in_progress"
+    if (candidate.get("source") == "residual_claim"
+            and git_blob_sha(text) != claim_sha):
+        return "content_changed"
+    if status in STATUS_ALLOWED:
+        return "execute"
+    return "skip_unknown_status"
 
 
 if __name__ == "__main__":
