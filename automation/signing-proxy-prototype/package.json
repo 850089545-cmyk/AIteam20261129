@@ -1,0 +1,1 @@
+{"description":"Cloudflare Worker signing proxy prototype for Muse review messages (protocol v1.1, Ed25519). Isolated tests only; no deployment in this phase.","name":"muse-review-signing-proxy","private":true,"scripts":{"test":"node --test test/worker.test.js"},"type":"module","version":"0.1.0"}
