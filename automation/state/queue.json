@@ -1,7 +1,15 @@
 {
-  "version": 19,
-  "generated_at": "2026-12-01T12:17:00Z",
-  "items": [],
+  "version": 20,
+  "generated_at": "2026-12-01T12:20:00Z",
+  "items": [
+    {
+      "path": "tasks/zz-selftest-claim-takeover.md",
+      "blob_sha": "07bc35a84b90b06901e975331618f4c8411a7ea4",
+      "owner": "WorkBuddy",
+      "status": "待办",
+      "detected_at": "2026-12-01T12:20:00Z"
+    }
+  ],
   "blocked": [],
   "claims": [],
   "policy": {
