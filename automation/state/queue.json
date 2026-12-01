@@ -1,6 +1,6 @@
 {
-  "version": 17,
-  "generated_at": "2026-12-01T12:15:00Z",
+  "version": 18,
+  "generated_at": "2026-12-01T12:16:00Z",
   "items": [
     {
       "path": "tasks/zz-selftest-duplicate-claim.md",
@@ -11,7 +11,14 @@
     }
   ],
   "blocked": [],
-  "claims": [],
+  "claims": [
+    {
+      "path": "tasks/zz-selftest-duplicate-claim.md",
+      "blob_sha": "e2a771a52d78327d5cc84e9e7f47f77697974720",
+      "worker": "workbuddy-hourly-01",
+      "claimed_at": "2026-12-01T12:16:00Z"
+    }
+  ],
   "policy": {
     "owner": "WorkBuddy",
     "status": [
