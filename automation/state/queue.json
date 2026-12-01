@@ -1,6 +1,6 @@
 {
-  "version": 21,
-  "generated_at": "2026-12-01T12:20:00Z",
+  "version": 22,
+  "generated_at": "2026-12-01T12:21:00Z",
   "items": [
     {
       "path": "tasks/zz-selftest-claim-takeover.md",
@@ -15,8 +15,10 @@
     {
       "path": "tasks/zz-selftest-claim-takeover.md",
       "blob_sha": "07bc35a84b90b06901e975331618f4c8411a7ea4",
-      "worker": "workbuddy-hourly-99",
-      "claimed_at": "2026-11-30T00:00:00Z"
+      "worker": "workbuddy-hourly-01",
+      "claimed_at": "2026-12-01T12:21:00Z",
+      "taken_over_from": "workbuddy-hourly-99",
+      "taken_over_at": "2026-12-01T12:21:00Z"
     }
   ],
   "policy": {
