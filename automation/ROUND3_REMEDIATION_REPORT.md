@@ -75,9 +75,16 @@
 | 新增文档 | `automation/AUTOMATION_PROMPT_V23_FULL.md`、`automation/CONFIG_V23_DRAFT.md`、`automation/MUSE_ROUND1_P1_P7_ARCHIVE.md`、`automation/MUSE_ROUND2_REPORT_ARCHIVE.md`、`automation/ROUND3_EVIDENCE_MAP.md`、`automation/ROUND3_REMEDIATION_REPORT.md` |
 | 测试日志 | `automation/state/round3-logs/ROUND3_STRESS_LOG.md`、`automation/state/round3-logs/round3_stress.json` |
 
-**提交 SHA**：见下方「本批次提交」小节（落库后回填，不虚构）。
+**本批次提交 SHA**（均落在 `automation/plan-a-poll`，经 GitHub 连接器 `push_files`）：
 
-<!-- COMMIT_SHA_TABLE -->
+| commit | 内容 | 文件数 |
+|---|---|---|
+| `8c8c2588b748abf8c9487f761c29c107cc344fcf` | 原始快照 CAS harness、唯一 `run_id`、租约策略、`recovered_after_failed` 收尾、修复两处旧并发用例、第三轮专项测试与压力 runner | 8 |
+| `f8d4fb2824fb195e99cb8e6d1fcd530aa28b6dbb` | 完整 v2.3 prompt、CONFIG 草案（均未部署）、Muse 两轮归档、逐项证据映射、本整改报告 | 6 |
+| `e10cfd141dfd440708f16e11a53a9cc8a0fed925` | 100 次并发专项 + 10 次完整回归压力验证日志（Markdown + JSON） | 2 |
+| `<SHA 回填提交>` | 仅把上述三笔真实 SHA 回填进本报告与证据映射，不改动任何代码或测试 | 2 |
+
+> 第 4 笔的 SHA 由该笔提交自身产生，落库后记录在本 PR 的「修订八」评论中；回填不改变任何代码、测试或日志内容，压力验证结果不受影响。
 
 ---
 

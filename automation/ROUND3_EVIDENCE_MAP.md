@@ -44,7 +44,16 @@
 
 ## 4. 提交 SHA
 
-本批次所有文件经已连接的 GitHub 连接器写入 `automation/plan-a-poll`。提交 SHA 在落库后由 `ROUND3_REMEDIATION_REPORT.md §3` 与 PR #6 评论回填（落库前的报告不含虚构 SHA）。
+本批次所有文件经已连接的 GitHub 连接器写入 `automation/plan-a-poll`。真实提交 SHA：
+
+| commit | 内容 |
+|---|---|
+| `8c8c2588b748abf8c9487f761c29c107cc344fcf` | 8 个脚本（新增 harness / 专项测试 / 压力 runner；修改生产者、shim、两处旧并发用例、统一入口） |
+| `f8d4fb2824fb195e99cb8e6d1fcd530aa28b6dbb` | 6 个文档（完整 v2.3 prompt、CONFIG 草案、两轮归档、本映射、整改报告） |
+| `e10cfd141dfd440708f16e11a53a9cc8a0fed925` | 2 个压力验证日志 |
+| 见 PR #6「修订八」评论 | SHA 回填提交（仅更新本报告与整改报告的 SHA 表格，不改代码/测试/日志） |
+
+各 P/C 项的「见 §4」即指本表这些 commit；逐笔文件清单见 `ROUND3_REMEDIATION_REPORT.md §3`。
 
 ## 5. 逐轮验证日志
 
