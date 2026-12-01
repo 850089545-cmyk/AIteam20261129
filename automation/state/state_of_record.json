@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-01T16:30:00Z",
+  "authority": "GPT-WB-20261202-03",
+  "scope": "test branch automation/v24-review-integration; NOT deployed; production facts below are read-only references",
+  "production": {
+    "branch": "main",
+    "audited_head": "24b59e4c9030bf87c373a6af9bdf5303e333a4a0",
+    "production_version": "v2.3",
+    "prompt_deployed_doc": "automation/AUTOMATION_PROMPT_V23_DEPLOYED.md",
+    "prompt_deployed_blob_sha": "b44a355480b4eb0ead20019f6aa586dc34df413a",
+    "automation_id": "fe517472-e9de-4251-88a1-44a29359143f",
+    "automation_status": "PAUSED",
+    "automation_status_note": "PAUSED per old-machine records at deploy time; NOT verifiable from the new machine (automation list empty there) - recorded honestly, not asserted as live truth",
+    "worker_id": "workbuddy-hourly-01"
+  },
+  "consumer_protocol": {
+    "version": "v2.4-test-branch",
+    "authoritative_prompt_doc": "automation/AUTOMATION_PROMPT_V24.md",
+    "base_prompt_doc": "automation/AUTOMATION_PROMPT_V23_DEPLOYED.md",
+    "base_protocol_sections": "v2.3 §0-§14 verbatim, semantics unchanged",
+    "write_whitelist": [
+      "tasks/*.md status field",
+      "results/*.md (append-only)",
+      "automation/state/queue.json",
+      "automation/state/processed.json",
+      "automation/state/health.json",
+      "errors.md",
+      "automation/state/review.json (v2.4 NEW: own pending_review entries and backfill only; never reviewer fields)"
+    ],
+    "review_enqueue_step": "v2.4 §15, implemented by scripts/review_queue.py",
+    "review_enqueue_idempotency_key": "(task, blob_sha, review_round)",
+    "max_review_rounds": 2,
+    "lease_ttl_seconds": 3600
+  },
+  "cron": {
+    "workflow": ".github/workflows/ai-team-poll.yml",
+    "schedule_cron_utc": "3,13,23,33,43,53 * * * *",
+    "observed_schedule_runs_as_of": "2026-12-01T16:15Z",
+    "observed_schedule_run_count": 0,
+    "risk_ref": "R1; GPT adjudication pending"
+  },
+  "deploy_evidence": {
+    "dot_deploy_dir": "MISSING_ON_NEW_MACHINE",
+    "note": "old-machine .deploy/ evidence not migrated; awaiting transfer; never fabricate",
+    "blocking_test_branch_work": false
+  },
+  "notes": [
+    "Single source of truth for time-sensitive assertions: CONFIG.md top block, AUTOMATION_PROMPT_V24.md status block and scripts/ai_team_v24_test.py::StateOfRecordContract all reference this file.",
+    "Protocol invariants (I1-I14, CAS, lease ladder 7200+12*600=14400) stay hardcoded in code/tests and never expire.",
+    "v2.3 historical texts are preserved verbatim (no retrospective rewrite); conflicts are resolved by the LATEST top status block plus this file."
+  ]
+}
