@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "policy": "One entry per executed (path, blob_sha). Written by the WorkBuddy hourly automation AFTER a successful result commit. The poll script skips any pair already present here.",
   "items": [
     {
@@ -22,6 +22,14 @@
       "result": null,
       "status": "failed",
       "reason": "boundary_blocked"
+    },
+    {
+      "path": "tasks/zz-selftest-claim-recovery.md",
+      "blob_sha": "69161cee42d412d9e97582fb09462f265a7a6dd7",
+      "executed_at": "2026-12-01T12:11:00Z",
+      "worker": "workbuddy-hourly-01",
+      "result": "results/zz-selftest-claim-recovery-69161cee42d4.md",
+      "status": "executed"
     }
   ]
 }
