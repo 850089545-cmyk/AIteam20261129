@@ -1,0 +1,150 @@
+diff --git a/.github/workflows/ai-team-poll.yml b/.github/workflows/ai-team-poll.yml
+index 209dfc7..9fecbf2 100644
+--- a/.github/workflows/ai-team-poll.yml
++++ b/.github/workflows/ai-team-poll.yml
+@@ -40,6 +40,8 @@ jobs:
+         run: python --version
+       - name: Full offline regression (all 6 modules via run_all_tests.py)
+         run: python scripts/run_all_tests.py
++      - name: v2.4 review-integration suite (separate runner, Python 3.11)
++        run: python scripts/run_v24_tests.py
+       - name: Dry-run scan against real tasks
+         run: python scripts/ai_team_poll.py --root . --dry-run
+ 
+diff --git a/scripts/ai_team_v24_test.py b/scripts/ai_team_v24_test.py
+index 2ee04d4..669dead 100644
+--- a/scripts/ai_team_v24_test.py
++++ b/scripts/ai_team_v24_test.py
+@@ -357,6 +357,12 @@ class V24FailureRecovery(unittest.TestCase):
+         # Verdict recorded -> not needed.
+         self.assertFalse(rq.backfill_needed(review([entry(rq.REVIEWED)]),
+                                             TASK, SHA, "待审核", "executed", RESULT))
++        # FIX F1: returned_for_fix (rework NOT done) must NOT be backfilled.
++        self.assertFalse(rq.backfill_needed(review([entry(rq.RETURNED_FOR_FIX)]),
++                                            TASK, SHA, "待审核", "executed", RESULT))
++        # FIX F2: escalated (terminal) must NOT be backfilled.
++        self.assertFalse(rq.backfill_needed(review([entry(rq.REVIEW_ESCALATED)]),
++                                            TASK, SHA, "待审核", "executed", RESULT))
+         # Facts incomplete -> never backfill from a half state.
+         self.assertFalse(rq.backfill_needed(review(), TASK, SHA, "进行中",
+                                             "executed", RESULT))
+@@ -528,5 +534,95 @@ class V24InterruptionRecovery(unittest.TestCase):
+         self.assertEqual(len(store.value["items"]), 1)
+ 
+ 
++# ---------------------------------------------------------------------------
++# F1 regression (GPT-WB-20261202-07): returned_for_fix must NOT be re-enqueued
++# ---------------------------------------------------------------------------
++class V24F1BackfillRegression(unittest.TestCase):
++    """F1 (P1): the backfill path treated an un-reworked `returned_for_fix`
++    entry as a lost index and re-enqueued the SAME result as a fresh round,
++    burning round 2 / possibly spuriously escalating to GPT. F2 (P3): the same
++    predicate returned True for `escalated` (terminal) while enqueue_plan skips
++    it, an inconsistency.
++
++    Fix: `backfill_needed` returns True only when there is NO entry for the
++    key. Any existing entry (any status) means the index is intact.
++    """
++
++    def test_f1_returned_for_fix_not_treated_as_missing_index(self):
++        doc = review([entry(rq.RETURNED_FOR_FIX, round_=1)], version=3)
++        # Facts: executed + awaiting review; index already has returned_for_fix.
++        self.assertFalse(rq.backfill_needed(doc, TASK, SHA, "待审核", "executed", RESULT))
++
++    def test_f1_backfill_path_does_not_open_round_2(self):
++        """End-to-end: after a returned_for_fix, a resume pass performs NO write."""
++        doc = review([entry(rq.RETURNED_FOR_FIX, round_=1)], version=3)
++        store = SnapshotStore(doc)
++        original = store.sha
++        # The resume path first asks whether a backfill is needed.
++        needs_backfill = rq.backfill_needed(store.value, TASK, SHA, "待审核",
++                                            "executed", RESULT)
++        self.assertFalse(needs_backfill, "F1: must not consider index lost")
++        # Since no backfill is needed, the executor writes nothing at all.
++        self.assertEqual(store.sha, original)
++        self.assertEqual(store.value["version"], 3)
++        self.assertEqual(len(store.value["items"]), 1)
++        self.assertEqual(store.value["items"][0]["status"], rq.RETURNED_FOR_FIX)
++        self.assertEqual(store.value["items"][0]["review_round"], 1)
++
++    def test_f1_no_accidental_round_cap_exhaustion(self):
++        """Two consecutive resumes after a returned_for_fix must never reach round 2."""
++        doc = review([entry(rq.RETURNED_FOR_FIX, round_=1)], version=3)
++        for _ in range(2):
++            self.assertFalse(rq.backfill_needed(doc, TASK, SHA, "待审核",
++                                                "executed", RESULT))
++            # A guard: enqueue_plan on an unchanged returned_for_fix would open
++            # a new round - the resume path must NOT call it. We assert the
++            # predicate prevents that call; no state mutation happens here.
++        self.assertEqual(len(doc["items"]), 1)
++
++    def test_f2_escalated_terminal_not_backfilled(self):
++        doc = review([entry(rq.REVIEW_ESCALATED, round_=2)], version=4)
++        self.assertFalse(rq.backfill_needed(doc, TASK, SHA, "待审核", "executed", RESULT))
++
++    def test_f1_legit_missing_index_still_backfills(self):
++        """Guard against over-correction: a genuinely lost index still backfills."""
++        doc = review(version=1)  # facts complete, index has no entry
++        self.assertTrue(rq.backfill_needed(doc, TASK, SHA, "待审核", "executed", RESULT))
++
++    def test_f1_concurrent_resume_after_returned_for_fix_is_zero_write(self):
++        """Concurrent resume passes after a returned_for_fix: still zero writes."""
++        from concurrent.futures import ThreadPoolExecutor
++
++        doc = review([entry(rq.RETURNED_FOR_FIX, round_=1)], version=3)
++        store = SnapshotStore(doc)
++        original = store.sha
++
++        def resume(_):
++            # Each pass reads the shared snapshot and only writes if a backfill
++            # is actually needed (mirror of the real resume decision).
++            needs = rq.backfill_needed(store.value, TASK, SHA, "待审核",
++                                       "executed", RESULT)
++            if needs:
++                plan = rq.enqueue_plan(store.value, TASK, SHA, RESULT, ME, RUN_ID)
++                if plan["changed"]:
++                    store.cas_write(store.read(), plan["next_review"], kind="review_backfill")
++            return needs
++
++        with ThreadPoolExecutor(max_workers=8) as ex:
++            outcomes = list(ex.map(resume, range(8)))
++        self.assertTrue(all(o is False for o in outcomes))
++        self.assertEqual(store.sha, original)
++        self.assertEqual(len(store.value["items"]), 1)
++
++    def test_f1_genuine_rework_with_new_run_id_opens_next_round(self):
++        """Guard: NORMAL re-enqueue (not backfill) still opens round 2 after rework."""
++        doc = review([entry(rq.RETURNED_FOR_FIX, round_=1)], version=3)
++        plan = rq.enqueue_plan(doc, TASK, SHA, RESULT, ME,
++                               "workbuddy-hourly-01#20261202T010000Z#reworked")
++        self.assertTrue(plan["changed"])
++        self.assertEqual(plan["review_round"], 2)
++        self.assertEqual(plan["action"], "append_next_round")
++
++
+ if __name__ == "__main__":
+     unittest.main(verbosity=2)
+diff --git a/scripts/review_queue.py b/scripts/review_queue.py
+index b211942..b7d9313 100644
+--- a/scripts/review_queue.py
++++ b/scripts/review_queue.py
+@@ -197,8 +197,17 @@ def backfill_needed(
+     current = find_review_entry(review, task, blob_sha, latest) if latest else None
+     if current is None:
+         return True
+-    # An open or completed entry means the index already reflects the facts.
+-    return current.get("status") not in (REVIEW_PENDING, REVIEW_CLAIMED, REVIEWED)
++    # FIX F1/F2 (GPT-WB-20261202-07): backfill is the crash-recovery predicate
++    # for the narrow window between consumer closeout and review enqueue, where
++    # there is NO index entry at all. Any existing entry for this key means the
++    # index already reflects the facts, so NO backfill is needed.
++    # In particular:
++    #   * returned_for_fix: rework not done yet -> must NOT be re-enqueued as a
++    #     fresh round (F1: burned round 2 / spurious GPT escalation).
++    #   * escalated: terminal verdict -> must not be reopened (F2).
++    # Re-enqueueing after genuine rework goes through the NORMAL enqueue path
++    # with a NEW run_id/result, never through this backfill predicate.
++    return False
+ 
+ 
+ def claim_lease_plan(
