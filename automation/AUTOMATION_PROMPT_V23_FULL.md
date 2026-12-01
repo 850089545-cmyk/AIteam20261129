@@ -2,9 +2,11 @@
 
 > **状态：未部署、不部署。** 本文件是 2026-12-01 PR #6 第三轮整改交付的**完整自包含**消费者指令，用于交 Muse 第三轮独立审核。现有每小时自动化 `fe517472-e9de-4251-88a1-44a29359143f` 的 prompt 正文仍是 **v2**、状态为 **PAUSED**，本轮未改动、未启用。把本文件切换为正式 prompt、同步生产 CONFIG、合并 PR、重新启用自动化，均需仓库所有者另行书面授权。
 >
-> 本文件取代 `AUTOMATION_PROMPT_V23.md`（v2.3 delta 草案，保留为历史，不作部署依据）与 `AUTOMATION_PROMPT.md`（v2.2 历史原文）。可执行对应物：`scripts/ai_team_poll.py` 为**唯一实现**，`scripts/claim_lease_v22.py` 只做 re-export。
+> 本文件取代 `AUTOMATION_PROMPT.md`（v2.2 历史原文）作为**可执行指令正文**；`AUTOMATION_PROMPT_V23.md` 保留为 delta 说明与**正式验收条件 C2 / C3 的规范正文**（§3.1 / §4 逐项写明收尾动作与租约策略），两者必须一致。可执行对应物：`scripts/ai_team_poll.py` 为**唯一实现**，`scripts/claim_lease_v22.py` 只做 re-export。
 >
 > 授权依据：Issue #5（2026-11-30 批准方案 A）；v2 的部署授权（2026-12-01 所有者授权更新现有每小时自动化的执行指令）。本 v2.3 仅为整改草案。
+>
+> **正式验收原文**：`automation/ACCEPTANCE_CONDITIONS_C1_C5.md`、`AUDIT_ROUND1_MUSE.md`、`AUDIT_ROUND2_MUSE.md`（均由提交 `f85f3bed7e91af3acaedd27c0ae63cd56fadb158` 归档）。本文件的 §3.3 / §6 与 `AUTOMATION_PROMPT_V23.md` §3.1 / §4 已按 C2 / C3 逐项订正；`errors.md` 审计行与 WORKER_ID 重叠防护为第三轮补正批次新增。
 
 ---
 
@@ -19,7 +21,7 @@ MAX_TASKS     = 1
 
 - 只使用已连接的 GitHub 连接器读写 REPO；不访问任何其他外部系统。
 - `TARGET_BRANCH` 只允许由人修改。取 `main` 与 `automation/plan-a-poll` 之外的值时**拒绝执行并结束**。在 PR #6 合并前 `main` 上不存在 `automation/state/queue.json`，按第 0 步「零写入跳过」属预期安全行为，不是故障。严禁自行改读测试分支、创建队列、合并 PR、修改 main、创建或修改任何自动化。
-- `WORKER_ID` 是本执行体唯一身份，写入 `claims.worker`；同一时刻只应有一个实例使用它。
+- `WORKER_ID` 是本执行体唯一身份，写入 `claims.worker`；**同一时刻只允许一个实例使用它**。强制手段见 §2 第 5 步与 §6 第 9 项：第 0 步只读预检 `worker_overlap_decision()` 发现同一 `worker` 的另一条活 claim（不同 `run_id`）即 `overlapping_run` **零写入退出**；同一毫秒双启动则由队列 blob sha CAS 领取保证只有一个成功（另一个 409 放弃，I7）。重新启用 / 增加共用同一 `WORKER_ID` 的调度源，须先取得所有者书面授权。
 - 所有状态写入必须经 GitHub 连接器 / Contents API 的 `create_or_update_file`，**带读到的 blob sha** 落到 `TARGET_BRANCH`；绝不可只写本地工作区（自动化工作区是临时的，等于丢失失败记录与台账）。
 
 ## 1. 不可违反的协议不变式（每轮结束前逐条自检，违例必须在本轮摘要报错）
@@ -38,7 +40,8 @@ MAX_TASKS     = 1
 | I10 | 禁止写 `.github/workflows/`、仓库设置、权限、Secrets；禁止删除任何文件。 |
 | I11 | 每次 CAS 写入必须呈现**原始快照 SHA**（读屏障时读到的那一份），严禁在写时重读当前 sha 代替。 |
 | I12 | 每次独立执行尝试必须拥有唯一 `run_id`；结果幂等按 `(path, blob_sha)` 的任务作用域判定，不按 `run_id` 判定。 |
-| I13 | `recovered_after_failed` 必须走完整收尾：结果确认、台账更新、claim 清理、重复执行防护；绝不重新执行任务正文。 |
+| I13 | `recovered_after_failed` 必须走完整收尾：结果确认、台账更新、任务状态、`claim` 清理、`errors.md` 审计行、重复执行防护；绝不重新执行任务正文。 |
+| I14 | `WORKER_ID` 单例：第 0 步检测到同一 worker 的另一条活 claim（不同 `run_id`）即 `overlapping_run`，**零写入退出**；不得与另一实例并行执行。 |
 
 ## 2. 第 0 步：预检（只读，零写入）
 
@@ -46,6 +49,7 @@ MAX_TASKS     = 1
 2. `get_file_contents(REPO, "automation/state/health.json", ref=TARGET_BRANCH)` → `H_SHA`。不存在 → 视为 `paused=false, consecutive_failures=0`（后续若需写按新建文件处理，不带 sha）。`paused=true` → 输出「已熔断（`consecutive_failures=N`，`last_error=...`），等待人工恢复」，结束，零写入。
 3. `get_file_contents(REPO, "automation/state/processed.json")` → `P_SHA`、`P_ITEMS`；`baseline.json` → `B_ITEMS`。任一不存在 → 输出「台账/基线缺失，配置异常，跳过」，结束，零写入；**绝不用空默认值继续扫描**（空基线会让历史任务保护失效、空台账会让去重保护失效）。
 4. `Q_ITEMS` 为空且 `Q_CLAIMS` 中无本 worker 的可恢复候选 → 输出「队列为空，跳过」，结束，零写入。
+5. **WORKER_ID 重叠预检（I14，正式 C3 第 3 项）**：`worker_overlap_decision(Q, WORKER_ID, run_id, now)`。若返回 `overlapping_run`（存在同一 `worker`、非 stale、`run_id` 不同的另一条活 claim）→ 输出「检测到 `workbuddy-hourly-01` 重叠实例，零写入退出」，**不做任何写入**；stale / 畸形 / 未来时间戳 claim 与他人 claim 忽略（它们是正常恢复输入，必须保持可恢复）。
 
 ## 3. 第 1 步：候选筛选（只读）
 
@@ -82,14 +86,16 @@ MAX_TASKS     = 1
 
 ### 3.3 `recovered_after_failed` 完整收尾（第三轮整改新增，I13）
 
-调用 `recovered_failed_closeout_plan(root, queue, processed, path, blob_sha, worker, run_id, at, reason, task_text)` 生成有序写入计划，再用 `apply_recovered_failed_closeout(plan, reader, writer)` 以**原始快照 sha** 逐项 CAS 落库。计划字典的字段名为 `result_confirmation`、`ledger`、`claim_cleanup`、`status`、`writes`、`reexecution_blocked`、`gate_after`、`task_terminal`、`never_mark_completed`；消费者必须断言 `result_confirmation.create_result is False`、`reexecution_blocked is True`、`never_mark_completed is True`。四项必须全部满足：
+调用 `recovered_failed_closeout_plan(root, queue, processed, path, blob_sha, worker, run_id, at, reason, task_text, errors_text)` 生成有序写入计划，再用 `apply_recovered_failed_closeout(plan, reader, writer)` 以**原始快照 sha** 逐项 CAS 落库。计划字典的字段名为 `result_confirmation`、`ledger`、`claim_cleanup`、`status`、`errors`、`writes`、`reexecution_blocked`、`gate_after`、`task_terminal`、`never_mark_completed`；消费者必须断言 `result_confirmation.create_result is False`、`reexecution_blocked is True`、`never_mark_completed is True`、`errors.counts_toward_breaker is False`。六项必须全部满足（与 `AUTOMATION_PROMPT_V23.md` §3.1 逐项对齐）：
 
 1. **结果确认**：`find_prior_result(root, path, blob_sha)` 只读核对；`create_result=False`、`delete_result=False`。若已存在结果文件则确认而不新建第二个；失败任务**不伪造成功结果**（I5）。
 2. **台账更新**：若台账已有该 `(path, blob_sha)` 且 `status=failed` → `already_recorded_failed`，**不重复追加**、`version` 不变；若已有成功/旧格式条目 → 保留，绝不覆盖成失败；仅当完全缺失时追加一条带 `status=failed` / `reason` / `run_id` 的记录并 `version + 1`。
-3. **claim 清理**：只移除 `(path, blob_sha, worker, run_id)` 完全匹配的一条自己的 claim，`version + 1`；绝不删除他人 claim，绝不改写 `items` / `blocked` / `policy`（I1）。
-4. **重复执行防护**：收尾后 `ledger_blocks()` 必须为 `True` 且 `gate_decision()` 仍返回 `recovered_after_failed` / `recovered_after_terminal`，**绝不为 `execute`**；任务状态保持失败的终态，绝不回写「待办」「进行中」「待审核」，绝不写「已完成」（I6）。
+3. **任务状态**：保持 `失败（...）` 终态（`keep_failed_terminal`）；被改回「待办」时纠正为 `失败（<reason>）`（`set_failed_terminal`）。绝不回写「待办」「进行中」「待审核」，绝不写「已完成」（I6）。
+4. **claim 清理**：只移除 `(path, blob_sha, worker, run_id)` 完全匹配的一条自己的 claim，`version + 1`；绝不删除他人 claim，绝不改写 `items` / `blocked` / `policy`（I1）。`no_own_claim` 时不写队列。
+5. **`errors.md` 审计行**：**追加且仅追加一行**（append-only，按整行去重）：`- <UTC> | task=<path> | worker=<WORKER_ID> | run_id=<id> | reason=recovered_after_failed_closed: 台账已有 failed 记录，本次仅收尾，不重跑任务正文`。该行是**收尾审计、不是新失败**：`counts_toward_breaker=false`，不计入 `consecutive_failures`、不触发 3 次熔断（I9）。
+6. **重复执行防护**：收尾后 `ledger_blocks()` 必须为 `True` 且 `gate_decision()` 仍返回 `recovered_after_failed` / `recovered_after_terminal`，**绝不为 `execute`**；`task_terminal` 固定为「待审核」。
 
-写入顺序：任务状态（仅当需要纠正）→ `processed.json` → `queue.json`。每个文件都要重新读取并在写时呈现该次读到的 blob sha；409 → 放弃该动作，本轮不重试（I7）。**结果目录零写入**。
+写入顺序：任务状态（仅当需要纠正）→ `processed.json` → `queue.json` → `errors.md`。每个文件都要重新读取并在写时呈现该次读到的 blob sha；409 → 放弃该动作，本轮不重试（I7）。**结果目录零写入**。
 
 ## 4. 第 2 步：领取（队列 sha CAS）
 
@@ -116,6 +122,7 @@ MAX_TASKS     = 1
 6. **绝对超时**：`MAX_TASK_RUNTIME_SECONDS = 18000`（从 `started_at` 起算）。超过上限或续期耗尽 → `lease_policy_decision()` 返回 `timeout_exit`：**不新建尝试、不重试**，走 §8 失败分支并写 `失败（lease_timeout_exit）`、清 claim。
 7. **唯一执行身份（I12）**：每次独立执行尝试由 `new_run_id()` 生成全新 `run_id`（含 UUID4，跨进程唯一）；`scope_id = execution_identity(worker, path, blob_sha)` 保持稳定。续租必须 `worker` 与 `run_id` 同时匹配；他人活租约绝不接管；他人**过期**租约由 `takeover_claim_with_identity()` 接管时生成全新 `run_id` 并保留 `taken_over_from` / `taken_over_at`。
 8. **结果幂等**：结果路径只由 `(path, blob_sha)` 决定，**不含 `run_id`**。同名已存在 → 视为上一轮已写入，跳过本步（幂等），`find_prior_result()` 与 `gate_decision()` 保证不产生第二个结果文件。
+9. **WORKER_ID 重叠防护（正式 C3 第 3 项 / I14）**：`WORKER_ID = workbuddy-hourly-01` 为单例身份，强制手段为三层——(a) §2 第 5 步的只读预检 `worker_overlap_decision()`：发现同一 `worker`、非 stale、`run_id` 不同的另一条活 claim 即 `overlapping_run`，**零写入退出**（不写 claim / 状态 / 结果 / 台账 / `errors.md`）；(b) 队列 blob sha CAS 领取（I2/I7）：同一毫秒双启动时只有一个写成功，另一个 409 放弃；(c) 调度层单点：自动化仍 `PAUSED`、prompt 仍 v2，重新启用或增加共用该 `WORKER_ID` 的调度源须所有者书面授权。stale / 时间戳畸形 / 他人 claim 不算活实例，仍须可恢复。实现见 `scripts/ai_team_poll.py::overlapping_run_detected()` / `worker_overlap_decision()`，`OVERLAP_REASON = "overlapping_run"`。正式 C3 建议值（TTL/4、6 次）与本实现固定值（600s / 12 次 / 18000s）的差异已在 `AUTOMATION_PROMPT_V23.md` §4.1 书面说明，待 GPT 裁决。
 
 ## 7. 第 5 步：结果回传与闭环（顺序不可调换）
 

@@ -2,7 +2,11 @@
 
 - 仓库：`850089545-cmyk/AIteam20261129`｜分支：`automation/plan-a-poll`（**仅此分支**）
 - 生成：2026-12-01（普通聊天窗口，非每小时自动化）
-- 前置事实：Muse 首轮 P1–P7 原文、第二轮正式报告与 C1–C5 原文**在可访问范围内无书面留痕**，检索证据见 `MUSE_ROUND1_P1_P7_ARCHIVE.md` 第 1 节与 `MUSE_ROUND2_REPORT_ARCHIVE.md` 第 1 节。下表 P/C 编号均为**推定映射、待补正**，不是 Muse 原文。
+> ## ⚠️ 事实更正（2026-12-01，第三轮补正批次）
+>
+> 本表初稿写「Muse 首轮 P1–P7 原文、第二轮正式报告与 C1–C5 原文在可访问范围内无书面留痕」「P/C 编号均为推定映射、待补正」，**该前提已不成立**。提交 `f85f3bed7e91af3acaedd27c0ae63cd56fadb158` 已归档 `AUDIT_ROUND1_MUSE.md`（P1–P7 原文）、`AUDIT_ROUND2_MUSE.md`（N1–N6 / C1–C6 原文）、`ACCEPTANCE_CONDITIONS_C1_C5.md`（正式条件）、`MUSE_REVIEW_ACCESS_PLAN.md`。GPT 总负责人已直接读取正式 C1–C5。
+>
+> 因此：`MUSE_ROUND1_P1_P7_ARCHIVE.md` / `MUSE_ROUND2_REPORT_ARCHIVE.md` 只是当时的**检索留痕**，不得替代 Muse 原文；下表已按**正式 C1–C5 定义**重写，尤其 **C5 是 CI 接线授权 + Python 3.11 `verify=success` 绿灯**，不是「归档 + 证据映射 + 落库」。逐项权威结论见 `ROUND3_ACCEPTANCE_REPORT_C1_C4.md`。
 - 所有证据均为**离线隔离测试**（临时目录 + 内存 CAS store + 本地 bare git），**未使用真实业务任务**、未改 `main`、未改 `.github/workflows/`、未切换生产 CONFIG、未重新启用自动化、未合并 PR、未调用付费 API、未使用密钥。
 
 ---
@@ -21,15 +25,15 @@
 
 ## 2. C1–C5 逐项验收证据（严格口径，未降低）
 
-| 推定项 | 验收标准（取 GPT 指令给出的上限） | 实际结果 | 证据位置 | 提交 SHA | 未验证 |
+| 正式条件（`ACCEPTANCE_CONDITIONS_C1_C5.md` 原文定义） | 验收标准 | 实际结果 | 证据位置 | 提交 SHA | 未验证 |
 |---|---|---|---|---|---|
-| **C1** | 原始快照 SHA CAS + 并发专项连续 ≥100 次 + 完整回归连续 ≥10 次 + **零失败** | 见 `ROUND3_REMEDIATION_REPORT.md §2`（本批次实际数值） | `scripts/cas_harness.py`、`scripts/run_stress_validation.py`、`automation/state/round3-logs/ROUND3_STRESS_LOG.md`、`round3_stress.json` | 见 §4 | 真实 GitHub API 409 并发、Actions runner 连续运行 |
-| **C2** | 结果确认 / 台账更新 / claim 清理 / 重复执行防护四项全覆盖 | 9 项专项测试全部通过；收尾后 `ledger_blocks()=True`、`gate_decision()=recovered_after_failed` | `ai_team_round3_test.py::RecoveredAfterFailedCloseout` | 见 §4 | 真实 API 收尾链路 |
-| **C3** | 心跳间隔 + 续期上限 + 超时退出 + 每次尝试唯一 `run_id` + 结果幂等 | 600s / 12 次 / 18000s / `timeout_exit` 终态；50 次尝试 50 个不同 `run_id`；20 次尝试 1 个结果路径 | `ai_team_round3_test.py::LeasePolicyAndIdentity`、`ai_team_remediation_test.py::LeaseRenewal` | 见 §4 | 真实长任务运行下的心跳链路 |
-| **C4** | 完整自包含 v2.3 prompt + 配套 CONFIG 草案，**均不部署** | 两份文档已交付并通过静态契约测试；生产 `CONFIG.md` 与 `.github/workflows/` 逐字未改；自动化 `PAUSED` | `AUTOMATION_PROMPT_V23_FULL.md`、`CONFIG_V23_DRAFT.md` | 见 §4 | 切换 prompt / 生产 CONFIG / 合并 PR（均需授权） |
-| **C5** | 归档 + 逐项证据映射 + 代码/测试日志/提交 SHA/整改报告全部写入 GitHub | 两轮归档 + 本映射 + 压力日志 + 整改报告 + PR #6 评论均已落测试分支 | 本文件、`ROUND3_REMEDIATION_REPORT.md`、`automation/state/round3-logs/*` | 见 §4 | Muse 第三轮独立审核结论（尚未产生） |
+| **C1** | 修 `test_single_winner_for_simultaneous_claims` 的快照 sha 错误；单测连续 10 次 10/10、模块连续 5 次 5/5、全套连续 3 次通过 | **已满足**：原始快照 CAS harness + 负向对照；单测 10/10、模块 5/5、全套连续 3 次 0 失败；并发专项 100 轮、完整回归 10 轮零失败 | `scripts/cas_harness.py`、`scripts/pr6_offline_audit_test.py`、`scripts/run_stress_validation.py`、`automation/state/round3-logs/*`、补正验收日志 | 见 §4 | 真实 GitHub API 409 并发、Actions runner 连续运行 |
+| **C2** | **V23 §3** 写明 `recovered_after_failed` 的 claim / 状态 / 台账 / `errors.md` 四动作；补 ≥1 项离线测试且反向对照成立；代码与文字逐项对齐 | **已补正**：`AUTOMATION_PROMPT_V23.md §3.1` 逐项写明六动作；新增 `errors.md` 审计行（不计熔断）；`ai_team_acceptance_test.py::OfficialC2Closeout` 提供可判定契约 + 反向对照；10 项收尾测试通过 | `AUTOMATION_PROMPT_V23.md §3.1`、`AUTOMATION_PROMPT_V23_FULL.md §3.3`、`scripts/ai_team_poll.py`、`scripts/ai_team_round3_test.py`、`scripts/ai_team_acceptance_test.py` | 见 §4 | 真实 API 收尾链路 |
+| **C3** | **V23 §4** 写死心跳间隔 / 续租上限 / 唯一 `run_id` 语义 / **WORKER_ID 重叠防护**；对应离线测试通过 | **已补正**：§4.1 常量 600s / 12 次 / 18000s / `timeout_exit`；§4.2 采用方案 b（`new_run_id()` UUID4 + 稳定 `scope_id`）；§4.3 三层重叠防护 `worker_overlap_decision()`；新增 4 项重叠测试 + 4 项文档契约测试 | `AUTOMATION_PROMPT_V23.md §4`、`scripts/ai_team_poll.py`、`scripts/ai_team_round3_test.py`、`scripts/ai_team_acceptance_test.py` | 见 §4 | 真实长任务心跳链路；C3 建议值（30min / 6 次）与实现值差异待 GPT 裁决 |
+| **C4** | ①完整可切换 v2.3 prompt；②**CONFIG 正文同步到 v2.3**；③订正 N6 两处引用错误 | **①已满足**：`AUTOMATION_PROMPT_V23_FULL.md` 自包含（I1–I14、摘要模板、心跳与收尾）。**③已满足**：V23 §6「第 6 节」→「第 8 节」、§0「Issue 仅 5 个」→「Issue #5 仅 1 条评论」。**②未满足**：GPT 第三轮纪律与所有者指令明确「禁止切换生产配置」，故生产 `automation/CONFIG.md` 逐字未改，仅交付 `CONFIG_V23_DRAFT.md`；需 GPT / 所有者裁决 | `AUTOMATION_PROMPT_V23_FULL.md`、`CONFIG_V23_DRAFT.md`、`AUTOMATION_PROMPT_V23.md`、静态契约测试 | 见 §4 | 切换 prompt / 生产 CONFIG / 合并 PR（均需授权）；C4② 需书面裁决 |
+| **C5** | 批准并应用 CI 接线方案（workflow `verify` 单行替换）；PR head 在 GitHub Actions **Python 3.11** 上拿到 `verify=success`；diff 只有两行 | **等待 CI 接入授权，本轮未执行**：`.github/workflows/ai-team-poll.yml` 逐字未改、Python 3.11 未验证、无 CI 绿灯。本轮全部验证为本地离线（Windows / Python 3.13） | `ACCEPTANCE_CONDITIONS_C1_C5.md §C5`、`CONFIG_V23_DRAFT.md §11`、补正验收报告 | — | Muse 第三轮独立审核结论（尚未产生） |
 
-> **C1–C5 原文待补正**：若 Muse 正式报告的 C1–C5 定义不同或更严格，本轮不视为已通过该正式标准，须补交原文后补做验证。本表未降低任何已给出的验收条件。
+> **结论**：C1 满足；C2 / C3 经补正批次满足；**C4 第 2 项受硬边界约束未满足（需裁决）、C5 等待授权未执行**。因此**不得宣告 C1–C5 全部满足**，不得合并、部署或恢复自动化。初稿把 C5 写成「归档 + 证据映射 + 落库」属推定口径，作废。
 
 ## 3. 测试模块数量（`python scripts/run_all_tests.py`）
 
@@ -39,8 +43,11 @@
 | `scripts/ai_team_recovery_test.py` | 24 | 未来时间戳租约 / 恢复候选 / 幂等门禁 |
 | `scripts/pr6_offline_audit_test.py` | 16 | 交付契约 / 本地 bare git 回放 / 原始快照 CAS |
 | `scripts/ai_team_remediation_test.py` | 18 | 隔离 / 心跳策略 / 超时终态 / 中断恢复 |
-| `scripts/ai_team_round3_test.py` | **29**（本轮新增） | 原始快照 CAS（含负向对照）/ 收尾 / 唯一 run_id / 文档契约 |
-| **合计** | **132** | 逐轮结果见 `ROUND3_STRESS_LOG.md` |
+| `scripts/ai_team_round3_test.py` | **33**（本轮新增 + 补正） | 原始快照 CAS（含负向对照）/ 收尾 / 唯一 run_id / WORKER_ID 重叠 |
+| `scripts/ai_team_acceptance_test.py` | **17**（补正批次新增） | 正式 C1–C5 静态契约 / C2 反向对照 / CAS 双启动 / 硬边界 |
+| **合计** | **153** | 6 个模块，动态计数；逐轮结果见 `ROUND3_STRESS_LOG.md` 与补正验收日志 |
+
+> 正式 C1 原文写「101/101」，为新增测试前的数字。按 GPT 指令「新增测试后应如实更新测试总数，不必强行维持 101 项」，此处如实写 **153**；`run_all_tests.py` 用 `suite.countTestCases()` 动态统计，`run_stress_validation.py` 拒绝把 100/10 降到以下。
 
 ## 4. 提交 SHA
 
@@ -68,5 +75,5 @@
 2. `.github/workflows/` **未改**；统一测试入口与压力验证**尚未接入 CI**（需所有者批准）。
 3. 真实 `schedule` Actions run、`queue` 作业写队列、自动化本体真实驱动、真实业务任务链路、真实 GitHub API 同毫秒双写、Actions runner 上的连续压力验证。
 4. Muse 自动审核**未实现**（另行立项）；Muse 第三轮审核结论尚未产生。
-5. Muse 两轮审核原文不可得；P1–P7 / C1–C5 均为推定映射，待补正。
+5. ~~Muse 两轮审核原文不可得；P1–P7 / C1–C5 均为推定映射，待补正~~ **已更正**：`f85f3be` 已归档 Muse 原文与正式 C1–C5，本表已按原文重写；仍待 C5 授权与 Muse 第三轮独立审核结论。
 6. 两份历史结果文件缺 `task=`/`blob_sha=` 标记，补写需授权；本轮未覆盖任何历史结果文件。

@@ -70,13 +70,23 @@ GitHub 官方限制（已核实）：scheduled workflow 最短 5 分钟、只在
 - 续租必须 `worker` 与 `run_id` **同时匹配**；他人活租约绝不接管；他人过期租约接管时生成全新 `run_id` 并保留 `taken_over_from` / `taken_over_at`。
 - **结果幂等按任务作用域**：`deterministic_result_path(path, blob_sha) = results/<stem>-<sha12>.md`，**不含 `run_id`**。`find_prior_result()` + `gate_decision()` 保证同一任务只产生一个结果文件（I5）。
 
+### 4.4 WORKER_ID 重叠防护（正式 C3 第 3 项 / I14，第三轮补正）
+
+`WORKER_ID = workbuddy-hourly-01` 为**单例身份**，`OVERLAP_REASON = "overlapping_run"`。强制手段三层：
+
+1. **第 0 步只读预检**：`worker_overlap_decision(queue, WORKER_ID, run_id, now)` → `overlapping_run_detected()` 扫描同一 `worker`、非 stale、`run_id` 不同的另一条活 claim；命中即 `overlapping_run`，**零写入退出**（claim / 状态 / 结果 / 台账 / `errors.md` 全不写）。
+2. **队列 blob sha CAS 领取（I2 / I7）**：同一毫秒双启动时只有一个写成功，另一个 HTTP 409 放弃；I3 + `MAX_TASKS=1` 保证不会并行处理两个任务。
+3. **调度层单点**：每小时自动化仍 `PAUSED`、prompt 仍 v2；重新启用或新增共用同一 `WORKER_ID` 的调度源须所有者书面授权。
+
+stale / 时间戳缺失或畸形 / 超过 300 秒未来时间戳的 claim 与他人 claim **不算活实例**，仍须可恢复。若未来要多实例并发，必须改为「每次运行生成唯一 worker instance 号并写进 claim，同步调整 `own` / `other` 判定」并重新走审核。
+
 ## 5. 状态机与结果落盘（不变）
 
 `待办 / 待执行` → `进行中` → `待审核` →（人工验收）→ `已完成`。自动化的终点是 `待审核`，**绝不直接写「已完成」**。结果文件只新增，正文含独立两行 `task=<path>` 与 `blob_sha=<blob_sha>`，并新增 `run_id=<id>` 便于审计。
 
 ## 6. `recovered_after_failed` 收尾（I13，第三轮整改）
 
-`gate_decision()` 返回 `recovered_after_failed` 后必须调用 `recovered_failed_closeout_plan()` + `apply_recovered_failed_closeout()` 完成四项：结果确认（只读，绝不新建/删除结果）、台账更新（幂等，已有 `failed` 则不追加、成功条目绝不覆盖）、claim 清理（只清自己 `worker` + `run_id` 完全匹配的一条）、重复执行防护（收尾后 `ledger_blocks()` 为真且 `gate_decision()` 不为 `execute`）。写入顺序：任务状态（仅需纠正时）→ `processed.json` → `queue.json`，每项带原始快照 sha CAS；**结果目录零写入**。任务状态保持失败终态，绝不回写待办/进行中/待审核。
+`gate_decision()` 返回 `recovered_after_failed` 后必须调用 `recovered_failed_closeout_plan()` + `apply_recovered_failed_closeout()` 完成六项：结果确认（只读，绝不新建/删除结果）、台账更新（幂等，已有 `failed` 则不追加、成功条目绝不覆盖）、任务状态（保持失败终态，绝不回写待办/进行中/待审核，绝不写已完成）、claim 清理（只清自己 `worker` + `run_id` 完全匹配的一条）、`errors.md` **追加且仅追加一行**收尾审计（`reason=recovered_after_failed_closed`，`counts_toward_breaker=false`，**不计入** `consecutive_failures`、不触发熔断）、重复执行防护（收尾后 `ledger_blocks()` 为真且 `gate_decision()` 不为 `execute`）。写入顺序：任务状态（仅需纠正时）→ `processed.json` → `queue.json` → `errors.md`，每项带原始快照 sha CAS；**结果目录零写入**。逐项文字见 `AUTOMATION_PROMPT_V23.md` §3.1。
 
 ## 7. 失败处理（不变）
 
@@ -94,10 +104,11 @@ GitHub 官方限制（已核实）：scheduled workflow 最短 5 分钟、只在
 | `scripts/ai_team_recovery_test.py` | 24 | 租约、恢复候选、幂等门禁 |
 | `scripts/pr6_offline_audit_test.py` | 16 | 交付契约、本地 bare git 回放、原始快照 CAS |
 | `scripts/ai_team_remediation_test.py` | 18 | 隔离、心跳策略、中断恢复 |
-| `scripts/ai_team_round3_test.py` | 29 | 原始快照 CAS（含负向对照）、收尾、唯一 run_id、文档契约 |
-| **合计** | **132** | `python scripts/run_all_tests.py` |
+| `scripts/ai_team_round3_test.py` | 33 | 原始快照 CAS（含负向对照）、收尾、唯一 run_id、WORKER_ID 重叠 |
+| `scripts/ai_team_acceptance_test.py` | **17**（补正批次新增） | 正式 C1–C5 静态契约、C2 反向对照、CAS 双启动、硬边界 |
+| **合计** | **153** | `python scripts/run_all_tests.py`（6 个模块，动态计数，连续 3 次 0 失败） |
 
-统一入口 `scripts/run_all_tests.py`；压力验证 `scripts/run_stress_validation.py --concurrency-runs 100 --regression-runs 10`。**尚未接入 CI**（改 `.github/workflows/` 需所有者批准，本轮未改 workflow）。
+统一入口 `scripts/run_all_tests.py`；压力验证 `scripts/run_stress_validation.py --concurrency-runs 100 --regression-runs 10`。用例数由 `suite.countTestCases()` 动态统计，**新增测试后如实变化，不硬编码 101 / 132**。**尚未接入 CI**（改 `.github/workflows/` 需所有者批准，本轮未改 workflow）。
 
 ## 10. 实现状态（如实标注）
 
@@ -105,3 +116,17 @@ GitHub 官方限制（已核实）：scheduled workflow 最短 5 分钟、只在
 - 现有每小时自动化 `fe517472-…`：**PAUSED**，prompt 仍为 v2，未启用。
 - 代码级验证全部为**离线隔离测试**；真实 `schedule` run、`queue` 作业、自动化真实驱动、真实业务任务链路、Actions runner 上的连续压力验证、Muse 自动审核，一律**未验证**。
 - 总体仍为「部分启用 / 待审核」，PR #6 保持 `open` / 未合并。
+
+## 11. 与正式验收条件 C1–C5 的口径说明（提交 `f85f3be` 归档）
+
+权威原文：`automation/ACCEPTANCE_CONDITIONS_C1_C5.md`（Muse 第二轮审核 §8）、`AUDIT_ROUND1_MUSE.md`、`AUDIT_ROUND2_MUSE.md`。本轮以这些原文为准，不再使用「推定映射」。
+
+| 条件 | 本草案 / 本轮交付的位置 | 状态 |
+|---|---|---|
+| C1 原始快照 SHA CAS + 稳定性 | `scripts/cas_harness.py`、§4.1、`run_stress_validation.py` | 已满足（独立复跑见验收报告） |
+| C2 `recovered_after_failed` 四动作 + 测试 | `AUTOMATION_PROMPT_V23.md` §3.1、本文 §6、`ai_team_acceptance_test.py` | 已补正 |
+| C3 心跳 / 上限 / 唯一 run_id / WORKER_ID 重叠 | `AUTOMATION_PROMPT_V23.md` §4、本文 §4.2–4.4 | 已补正 |
+| C4 完整 prompt + **CONFIG 正文同步 v2.3** + N6 订正 | `AUTOMATION_PROMPT_V23_FULL.md`、本文（**草案**）、V23 §0/§6 两处订正 | **C4 第 2 项未满足，需裁决**：GPT 第三轮纪律与所有者指令明确「禁止切换生产配置」，故生产 `automation/CONFIG.md` 逐字未改，只能交付本草案。请 GPT / 所有者裁决：是否授权切换，或书面接受「草案 + 不切换生产」为满足 C4。 |
+| C5 CI 接线授权 + Python 3.11 `verify=success` | `.github/workflows/ai-team-poll.yml` | **等待授权，未执行**：workflow 逐字未改，3.11 未验证。 |
+
+**结论**：C5 未做、C4 第 2 项受硬边界约束未做，故**不得宣告 C1–C5 全部满足**；本草案也不得被当作生效配置。
