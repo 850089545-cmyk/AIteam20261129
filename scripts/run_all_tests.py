@@ -20,25 +20,44 @@ MODULES = (
     "ai_team_poll_test",           # 45 - producer / CAS / concurrency / failure
     "ai_team_recovery_test",       # 24 - lease, recovery candidates, idempotency
     "pr6_offline_audit_test",      # 16 - shipped contract + local git replay
-    "ai_team_remediation_test",    # 16 - isolation, heartbeat, recovery replay
+    "ai_team_remediation_test",    # 18 - isolation, heartbeat, recovery replay
+    "ai_team_round3_test",         # 29 - original-snapshot CAS + round-3 fixes
 )
+
+CONCURRENCY_TESTS = (
+    "ai_team_poll_test.ProducerConsumerConcurrency",
+    "ai_team_recovery_test.ConcurrentConflict",
+    "pr6_offline_audit_test.IsolatedConcurrency",
+    "ai_team_remediation_test.IsolatedRuntimeReplay.test_concurrent_claims_have_exactly_one_winner",
+    "ai_team_round3_test.OriginalSnapshotCAS",
+)
+
+
+def run_module(name: str) -> tuple[int, int]:
+    suite = unittest.defaultTestLoader.loadTestsFromName(name)
+    result = unittest.TextTestRunner(verbosity=0, stream=sys.stderr).run(suite)
+    return suite.countTestCases(), len(result.failures) + len(result.errors)
 
 
 def main() -> int:
     total = 0
     failed = []
     for name in MODULES:
-        suite = unittest.defaultTestLoader.loadTestsFromName(name)
-        result = unittest.TextTestRunner(verbosity=0, stream=sys.stderr).run(suite)
-        count = suite.countTestCases()
-        bad = len(result.failures) + len(result.errors)
+        count, bad = run_module(name)
         total += count
         print(f"{name}: {count} cases | {bad} failed")
-        if not result.wasSuccessful():
+        if bad:
             failed.append(name)
     print(f"TOTAL: {total} cases across {len(MODULES)} modules | "
           f"failed modules: {', '.join(failed) if failed else 'none'}")
     return 1 if failed else 0
+
+
+def concurrency_suite() -> unittest.TestSuite:
+    loader = unittest.defaultTestLoader
+    return unittest.TestSuite(
+        loader.loadTestsFromName(name) for name in CONCURRENCY_TESTS
+    )
 
 
 if __name__ == "__main__":

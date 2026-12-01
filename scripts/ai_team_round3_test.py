@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""PR #6 round-3 regression suite (Muse round-2 / GPT round-3 directive).
+
+Fully isolated, pure offline: temp dirs, in-memory CAS stores and local text
+fixtures. No network, no GitHub API writes, no real business task, no paid
+API, no Secrets, no workflow / CONFIG / automation changes, no deletions.
+
+Covers the six directive items:
+  1. concurrency harness MUST CAS on the ORIGINAL snapshot sha (with a negative
+     control proving the old "current sha" protocol was defective)
+  2. recovered_after_failed closeout: result confirmation, ledger update,
+     claim cleanup, re-execution guard
+  3. heartbeat interval / renewal cap / timeout exit + UNIQUE per-attempt
+     run_id with idempotent (task-scoped) result naming
+  4. complete standalone v2.3 prompt + CONFIG draft, both NOT deployed
+  5. Muse round-1 P1-P7 + round-2 report archive + evidence map
+  6. C1-C5 acceptance evidence (see ROUND3_REMEDIATION_REPORT.md)
+
+Run: python scripts/ai_team_round3_test.py
+"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ai_team_poll as poll            # noqa: E402 (single source of truth)
+import claim_lease_v22 as v22          # noqa: E402 (compatibility shim)
+from cas_harness import (              # noqa: E402
+    ForgedSha, SnapshotStore, StaleSnapshot, assert_single_winner,
+    dumps, two_phase_race,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+WORKER = "workbuddy-hourly-01"
+OTHER = "workbuddy-hourly-99"
+PATH = "tasks/a.md"
+SHA = "a" * 40
+QUEUE_REL = "automation/state/queue.json"
+LEDGER_REL = "automation/state/processed.json"
+
+
+def iso(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def queue(items=None, claims=None, version=3) -> dict:
+    return {"version": version, "generated_at": "2026-12-01T08:00:00Z",
+            "items": items if items is not None else
+            [{"path": PATH, "blob_sha": SHA}],
+            "blocked": [], "claims": claims or [], "policy": {}}
+
+
+def fresh_root():
+    tmp = tempfile.TemporaryDirectory()
+    root = Path(tmp.name)
+    (root / "tasks").mkdir()
+    (root / "results").mkdir()
+    (root / "automation" / "state").mkdir(parents=True)
+    return tmp, root
+
+
+# ---------------------------------------------------------------------------
+# 1. ORIGINAL-SNAPSHOT-SHA CAS (directive item 1)
+# ---------------------------------------------------------------------------
+class OriginalSnapshotCAS(unittest.TestCase):
+    """Every concurrent write must present the sha it READ, not the current sha."""
+
+    def test_two_consumers_same_snapshot_exactly_one_wins(self):
+        start = queue()
+        store = SnapshotStore(start)
+        original_sha = store.sha
+
+        def action(worker, snapshot, s):
+            claimed = poll.claim_task_with_identity(
+                snapshot.value, PATH, SHA, worker, at="2026-12-01T11:00:00Z")
+            if claimed is None:
+                raise StaleSnapshot("claim already held")
+            s.cas_write(snapshot, claimed, kind=f"claim:{worker}")
+
+        outcomes, snaps = two_phase_race(store, ("w1", "w2"), action)
+        assert_single_winner(self, store, outcomes, snaps, original_sha)
+        self.assertEqual(store.value["version"], start["version"] + 1)
+        self.assertEqual(len(store.value["claims"]), 1)
+        self.assertEqual(store.value["items"], start["items"], "items untouched (I1)")
+        self.assertEqual(store.value["blocked"], start["blocked"])
+
+    def test_three_consumers_same_snapshot_exactly_one_wins(self):
+        start = queue()
+        store = SnapshotStore(start)
+        original_sha = store.sha
+
+        def action(worker, snapshot, s):
+            claimed = poll.claim_task_with_identity(
+                snapshot.value, PATH, SHA, worker, at="2026-12-01T11:00:00Z")
+            if claimed is None:
+                raise StaleSnapshot("claim already held")
+            s.cas_write(snapshot, claimed, kind=f"claim:{worker}")
+
+        outcomes, snaps = two_phase_race(store, ("w1", "w2", "w3"), action)
+        assert_single_winner(self, store, outcomes, snaps, original_sha)
+        self.assertEqual(store.value["version"], 4)
+        self.assertEqual(len(store.conflicts), 2)
+
+    def test_negative_control_current_sha_protocol_is_defective(self):
+        """Prove the harness catches Muse's finding: re-reading the current sha
+        at write time lets BOTH writers succeed - the exact defect that was
+        fixed. This test is the guard against regressing the harness."""
+        store = SnapshotStore(queue())
+        # BOTH threads build their write from the SAME original snapshot, but
+        # use the defective "write with current sha" protocol. A correct CAS
+        # would reject the second writer; the defective one lets both through.
+        original = store.read()
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def wrong_consumer(worker):
+            barrier.wait()
+            claimed = poll.claim_task_with_identity(
+                original.value, PATH, SHA, worker, at="2026-12-01T11:00:00Z")
+            try:
+                # WRONG: no sha is presented at all - the store just overwrites.
+                store.cas_write_current_sha(claimed, kind=f"wrong:{worker}")
+                outcomes.append("ok")
+            except StaleSnapshot:
+                outcomes.append("conflict")
+
+        threads = [threading.Thread(target=wrong_consumer, args=(w,))
+                   for w in ("w1", "w2")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(outcomes), ["ok", "ok"],
+                         "negative control must expose the defect: 2 winners")
+        self.assertEqual(len(store.value["claims"]), 1)
+        self.assertEqual(store.value["version"], 4)
+        self.assertEqual(len(store.writes), 2, "no 409 was raised - the defect")
+        self.assertEqual(store.conflicts, [])
+
+    def test_forged_or_re_read_sha_is_rejected(self):
+        store = SnapshotStore(queue())
+        snap = store.read()
+        with self.assertRaises(ForgedSha):
+            store.cas_write("not-a-snapshot", queue(), kind="forged")
+        forged = type(snap)(snap.value, "0" * 40, snap.seq)
+        with self.assertRaises(ForgedSha):
+            store.cas_write(forged, queue(), kind="forged_sha")
+        # A snapshot from an earlier generation is stale after one winner.
+        old = store.read()
+        self.assertIsNotNone(store.cas_write(
+            old, {**old.value, "version": old.value["version"] + 1}, kind="first"))
+        with self.assertRaises(StaleSnapshot):
+            store.cas_write(old, {**old.value, "version": 99}, kind="second")
+        self.assertEqual(store.value["version"], 4, "stale write wrote nothing")
+
+    def test_cas_is_stable_across_100_in_process_replays(self):
+        """Repeated in-process proof that original-snapshot CAS is deterministic."""
+        for i in range(100):
+            start = queue(version=i)
+            store = SnapshotStore(start)
+            original = store.sha
+
+            def action(worker, snapshot, s):
+                claimed = poll.claim_task_with_identity(
+                    snapshot.value, PATH, SHA, worker, at="2026-12-01T11:00:00Z")
+                if claimed is None:
+                    raise StaleSnapshot("held")
+                s.cas_write(snapshot, claimed, kind=worker)
+
+            outcomes, snaps = two_phase_race(store, ("w1", "w2"), action)
+            self.assertEqual(outcomes.count("ok"), 1, f"replay {i}")
+            self.assertEqual({s.sha for s in snaps.values()}, {original},
+                             f"replay {i} used a non-original sha")
+
+    def test_shipped_producer_concurrency_suite_uses_read_write_barriers(self):
+        """Static contract: the 45-case suite must keep its two-phase barriers."""
+        text = (ROOT / "scripts" / "ai_team_poll_test.py").read_text(encoding="utf-8")
+        self.assertIn("read_barrier = threading.Barrier", text)
+        self.assertIn("write_barrier = threading.Barrier", text)
+        self.assertIn("self.repo.snapshot()", text)
+        self.assertIn("consumer_claim(", text)
+
+
+# ---------------------------------------------------------------------------
+# 2. recovered_after_failed closeout (directive item 2)
+# ---------------------------------------------------------------------------
+class RecoveredAfterFailedCloseout(unittest.TestCase):
+    def setUp(self):
+        self.tmp, self.root = fresh_root()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def seed(self, *, with_claim=True, with_result=False, ledger="missing",
+             status="失败（boundary_blocked）"):
+        task = (f"# 隔离模拟任务\n\n- 负责人：WorkBuddy\n- 状态：{status}\n\n"
+                f"## 内容\n纯离线模拟，不是真实业务任务。\n")
+        txt, sha = None, None
+        (self.root / PATH).write_text(task, encoding="utf-8")
+        run_id = poll.new_run_id(WORKER, PATH, SHA)
+        claims = ([{"path": PATH, "blob_sha": SHA, "worker": WORKER,
+                    "claimed_at": "2026-12-01T08:00:00Z",
+                    "run_id": run_id}] if with_claim else [])
+        q = queue(items=[], claims=claims, version=7)
+        (self.root / QUEUE_REL).write_text(
+            dumps(q), encoding="utf-8")
+        if ledger == "missing":
+            p = {"version": 1, "items": []}
+        elif ledger == "already_failed":
+            p = {"version": 2, "items": [{"path": PATH, "blob_sha": SHA,
+                                          "status": "failed",
+                                          "reason": "boundary_blocked"}]}
+        else:
+            p = {"version": 2, "items": [{"path": PATH, "blob_sha": SHA,
+                                          "status": "executed"}]}
+        (self.root / LEDGER_REL).write_text(dumps(p), encoding="utf-8")
+        result_rel = poll.deterministic_result_path(PATH, SHA)
+        if with_result:
+            (self.root / result_rel).write_text(
+                f"task={PATH}\nblob_sha={SHA}\n", encoding="utf-8")
+        return q, p, run_id, task, result_rel
+
+    def test_four_closeout_requirements_are_all_covered(self):
+        q, p, run_id, task, result_rel = self.seed()
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id,
+            at="2026-12-01T12:00:00Z", task_text=task)
+        self.assertEqual(plan["decision"], "recovered_after_failed")
+        # (1) result confirmation - no creation, no deletion
+        self.assertFalse(plan["result_confirmation"]["create_result"])
+        self.assertFalse(plan["result_confirmation"]["delete_result"])
+        self.assertIsNone(plan["result_confirmation"]["prior_result"])
+        # (2) ledger update - explicit failed marker, version + 1 exactly once
+        self.assertEqual(plan["ledger"]["action"], "append_failed_marker")
+        self.assertTrue(plan["ledger"]["changed"])
+        self.assertEqual(plan["ledger"]["status"], "failed")
+        self.assertEqual(len(plan["ledger"]["value"]["items"]), 1)
+        # (3) claim cleanup - exactly one, own claim only
+        self.assertEqual(plan["claim_cleanup"]["removed"], 1)
+        self.assertEqual(plan["claim_cleanup"]["value"]["claims"], [])
+        self.assertEqual(plan["claim_cleanup"]["value"]["items"], q["items"])
+        # (4) re-execution guard
+        self.assertTrue(plan["reexecution_blocked"])
+        self.assertNotEqual(plan["gate_after"], "execute")
+        self.assertEqual(plan["gate_after"], "recovered_after_failed")
+        self.assertEqual(plan["task_terminal"], "待审核")
+        self.assertTrue(plan["never_mark_completed"])
+        # status stays a failed terminal value
+        self.assertEqual(plan["status"]["action"], "keep_failed_terminal")
+        # ordered writes: ledger then queue (no result write at all)
+        self.assertEqual([w["path"] for w in plan["writes"]],
+                         [LEDGER_REL, QUEUE_REL])
+
+    def test_closeout_is_idempotent_and_never_duplicates_ledger_entry(self):
+        q, p, run_id, task, _ = self.seed(ledger="already_failed")
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id, task_text=task)
+        self.assertEqual(plan["ledger"]["action"], "already_recorded_failed")
+        self.assertFalse(plan["ledger"]["changed"])
+        self.assertEqual(len(plan["ledger"]["value"]["items"]), 1)
+        self.assertEqual(plan["ledger"]["value"]["version"], 2)
+        self.assertEqual([w["path"] for w in plan["writes"]], [QUEUE_REL])
+
+    def test_existing_success_ledger_is_never_overwritten_with_failure(self):
+        q, p, run_id, task, _ = self.seed(ledger="executed")
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id, task_text=task)
+        self.assertEqual(plan["ledger"]["status"], "executed")
+        self.assertFalse(plan["ledger"]["changed"])
+        self.assertTrue(plan["reexecution_blocked"])
+
+    def test_prior_result_is_confirmed_not_duplicated(self):
+        q, p, run_id, task, result_rel = self.seed(with_result=True)
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id, task_text=task)
+        self.assertEqual(plan["result_confirmation"]["prior_result"], result_rel)
+        self.assertFalse(plan["result_confirmation"]["create_result"])
+        self.assertFalse(any(w["path"].startswith("results/")
+                             for w in plan["writes"]))
+        self.assertEqual(len(list((self.root / "results").glob("*.md"))), 1)
+
+    def test_closeout_applies_with_original_snapshot_sha_cas(self):
+        q, p, run_id, task, _ = self.seed()
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id, task_text=task)
+        q_store = SnapshotStore(q)
+        p_store = SnapshotStore(p)
+        original_q, original_p = q_store.sha, p_store.sha
+        presented = []
+
+        def reader(rel):
+            store = q_store if rel == QUEUE_REL else p_store
+            snap = store.read()
+            return dumps(snap.value), snap.sha
+
+        def writer(rel, content, seen_sha):
+            store = q_store if rel == QUEUE_REL else p_store
+            snap = next(s for s in store.reads if s.sha == seen_sha)
+            presented.append((rel, seen_sha))
+            return store.cas_write(snap, json.loads(content), kind="closeout")
+
+        evidence = poll.apply_recovered_failed_closeout(plan, reader, writer)
+        self.assertEqual(len(evidence), 2)
+        self.assertEqual({sha for _, sha in presented}, {original_q, original_p})
+        self.assertEqual(p_store.value["items"][0]["status"], "failed")
+        self.assertEqual(q_store.value["claims"], [])
+        self.assertTrue(poll.ledger_blocks(p_store.value, PATH, SHA))
+        self.assertEqual(
+            poll.gate_decision({"path": PATH, "blob_sha": SHA,
+                                "source": "residual_claim"}, task,
+                               self.root, p_store.value),
+            "recovered_after_failed")
+        self.assertEqual(len(list((self.root / "results").glob("*.md"))), 0)
+
+    def test_other_workers_claim_is_never_removed(self):
+        q, p, run_id, task, _ = self.seed()
+        foreign = {"path": "tasks/b.md", "blob_sha": "b" * 40,
+                   "worker": OTHER, "claimed_at": "2026-12-01T08:00:00Z"}
+        q["claims"].append(foreign)
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id, task_text=task)
+        self.assertEqual(plan["claim_cleanup"]["value"]["claims"], [foreign])
+        self.assertEqual(plan["claim_cleanup"]["removed"], 1)
+
+    def test_status_is_forced_to_failed_when_not_terminal(self):
+        q, p, run_id, _, _ = self.seed(status="待办")
+        task = (self.root / PATH).read_text(encoding="utf-8")
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id, task_text=task)
+        self.assertEqual(plan["status"]["action"], "set_failed_terminal")
+        self.assertIn("失败（boundary_blocked）", plan["status"]["text"])
+        self.assertEqual(plan["writes"][0]["path"], PATH)
+
+
+# ---------------------------------------------------------------------------
+# 3. Lease policy + unique run_id + idempotent results (directive item 3)
+# ---------------------------------------------------------------------------
+class LeasePolicyAndIdentity(unittest.TestCase):
+    def test_every_independent_attempt_has_a_unique_run_id(self):
+        q = queue()
+        ids = [poll.claim_task_with_identity(q, PATH, SHA, WORKER,
+                                             at="2026-12-01T11:00:00Z")
+               ["claims"][0]["run_id"] for _ in range(50)]
+        self.assertEqual(len(set(ids)), 50)
+        self.assertTrue(all(i.startswith("run-") for i in ids))
+
+    def test_scope_id_is_stable_while_run_id_is_unique(self):
+        q = queue()
+        a = poll.claim_task_with_identity(q, PATH, SHA, WORKER)["claims"][0]
+        b = poll.claim_task_with_identity(q, PATH, SHA, WORKER)["claims"][0]
+        self.assertEqual(a["scope_id"], b["scope_id"])
+        self.assertEqual(a["scope_id"], poll.execution_identity(WORKER, PATH, SHA))
+        self.assertNotEqual(a["run_id"], b["run_id"])
+
+    def test_result_idempotency_is_task_scoped_not_run_scoped(self):
+        q = queue()
+        paths = set()
+        for _ in range(20):
+            claim = poll.claim_task_with_identity(q, PATH, SHA, WORKER)["claims"][0]
+            paths.add(poll.deterministic_result_path(PATH, SHA))
+            self.assertNotIn(claim["run_id"],
+                             poll.deterministic_result_path(PATH, SHA))
+        self.assertEqual(len(paths), 1)
+
+    def test_takeover_is_a_new_attempt_with_fresh_identity(self):
+        q = queue(items=[], claims=[{"path": PATH, "blob_sha": SHA,
+                                     "worker": OTHER,
+                                     "claimed_at": "2026-12-01T08:00:00Z",
+                                     "run_id": "run-old"}])
+        out = poll.takeover_claim_with_identity(q, PATH, SHA, WORKER,
+                                                at="2026-12-01T12:00:00Z", now=NOW)
+        self.assertNotEqual(out["claims"][0]["run_id"], "run-old")
+        self.assertEqual(out["claims"][0]["taken_over_from"], OTHER)
+        self.assertEqual(out["claims"][0]["renew_count"], 0)
+        self.assertEqual(out["claims"][0]["lease_expires_at"],
+                         poll.lease_expiry("2026-12-01T12:00:00Z"))
+
+    def test_heartbeat_interval_is_enforced(self):
+        q = queue()
+        claimed = poll.claim_task_with_identity(q, PATH, SHA, WORKER,
+                                                at="2026-12-01T11:00:00Z")
+        run_id = claimed["claims"][0]["run_id"]
+        early = "2026-12-01T11:01:00Z"  # 1 min < 600s interval
+        self.assertFalse(poll.heartbeat_due(claimed["claims"][0], early))
+        self.assertIsNone(poll.heartbeat_claim(
+            claimed, PATH, SHA, WORKER, run_id, at=early))
+        due = "2026-12-01T11:10:00Z"
+        self.assertTrue(poll.heartbeat_due(claimed["claims"][0], due))
+        self.assertIsNotNone(poll.heartbeat_claim(
+            claimed, PATH, SHA, WORKER, run_id, at=due))
+
+    def test_renewal_cap_causes_timeout_exit_not_infinite_lease(self):
+        q = queue()
+        claimed = poll.claim_task_with_identity(q, PATH, SHA, WORKER,
+                                                at="2026-12-01T11:00:00Z")
+        capped = {**claimed, "claims": [
+            {**claimed["claims"][0], "renew_count": poll.MAX_LEASE_RENEWALS}]}
+        self.assertTrue(poll.renewal_budget_exhausted(capped["claims"][0]))
+        self.assertEqual(poll.lease_policy_decision(
+            capped["claims"][0], WORKER, capped["claims"][0]["run_id"],
+            "2026-12-01T12:00:00Z"), "timeout_exit")
+        self.assertIsNone(poll.heartbeat_claim(
+            capped, PATH, SHA, WORKER, capped["claims"][0]["run_id"],
+            at="2026-12-01T12:00:00Z"))
+
+    def test_runtime_ceiling_causes_timeout_exit(self):
+        q = queue()
+        claimed = poll.claim_task_with_identity(q, PATH, SHA, WORKER,
+                                                at="2026-12-01T11:00:00Z")
+        beyond = iso(NOW + timedelta(seconds=poll.MAX_TASK_RUNTIME_SECONDS + 1))
+        self.assertTrue(poll.runtime_exceeded(claimed["claims"][0], beyond))
+        self.assertEqual(poll.lease_policy_decision(
+            claimed["claims"][0], WORKER, claimed["claims"][0]["run_id"],
+            beyond), "timeout_exit")
+
+    def test_heartbeat_chain_stays_within_budget_then_exits(self):
+        q = queue()
+        claimed = poll.claim_task_with_identity(q, PATH, SHA, WORKER,
+                                                at="2026-12-01T09:00:00Z")
+        run_id = claimed["claims"][0]["run_id"]
+        for i in range(poll.MAX_LEASE_RENEWALS):
+            at = iso(datetime(2026, 12, 1, 9, 10, 0, tzinfo=timezone.utc)
+                     + timedelta(minutes=10 * i))
+            nxt = poll.heartbeat_claim(claimed, PATH, SHA, WORKER, run_id, at=at)
+            self.assertIsNotNone(nxt, f"renewal {i}")
+            claimed = nxt
+        self.assertEqual(claimed["claims"][0]["renew_count"],
+                         poll.MAX_LEASE_RENEWALS)
+        at = iso(datetime(2026, 12, 1, 9, 10, 0, tzinfo=timezone.utc)
+                 + timedelta(minutes=10 * poll.MAX_LEASE_RENEWALS))
+        self.assertIsNone(poll.heartbeat_claim(
+            claimed, PATH, SHA, WORKER, run_id, at=at))
+        self.assertEqual(poll.lease_policy_decision(
+            claimed["claims"][0], WORKER, run_id, at), "timeout_exit")
+
+    def test_constants_are_consistent(self):
+        self.assertLess(poll.HEARTBEAT_INTERVAL_SECONDS, poll.CLAIM_TTL_SECONDS)
+        self.assertGreater(poll.MAX_LEASE_RENEWALS, 0)
+        self.assertGreater(poll.MAX_TASK_RUNTIME_SECONDS, poll.CLAIM_TTL_SECONDS)
+        self.assertEqual(poll.TIMEOUT_REASON, "lease_timeout_exit")
+
+    def test_shim_still_reexports_the_single_implementation(self):
+        for name in ("new_run_id", "heartbeat_due", "renewal_budget_exhausted",
+                     "runtime_exceeded", "lease_policy_decision",
+                     "recovered_failed_closeout_plan"):
+            self.assertIs(getattr(poll, name), getattr(v22, name),
+                          f"{name} must be the SAME object in both modules")
+
+
+# ---------------------------------------------------------------------------
+# 4. Complete standalone v2.3 prompt + CONFIG draft (directive item 4)
+# ---------------------------------------------------------------------------
+class StandaloneV23Documents(unittest.TestCase):
+    def test_full_prompt_is_self_contained_and_not_deployed(self):
+        text = (ROOT / "automation" / "AUTOMATION_PROMPT_V23_FULL.md").read_text(
+            encoding="utf-8")
+        for token in (
+            "v2.3", "未部署", "不部署", "TARGET_BRANCH", "WORKER_ID", "MAX_TASKS",
+            "I1", "I10", "第 0 步", "第 7 步", "原始快照", "CAS",
+            "recovered_after_failed", "result_confirmation", "reexecution_blocked",
+            "heartbeat", "HEARTBEAT_INTERVAL_SECONDS", "MAX_LEASE_RENEWALS",
+            "MAX_TASK_RUNTIME_SECONDS", "run_id", "scope_id", "待审核",
+            "已完成", "零写入", "摘要模板", "方案 A 消费者 v2.3",
+        ):
+            self.assertIn(token, text, f"full prompt missing {token!r}")
+        self.assertLess(text.index("resume_in_progress"), text.index("content_changed"))
+        self.assertGreater(len(text), 8000, "a standalone prompt cannot be a delta")
+
+    def test_config_draft_is_separate_from_production_config(self):
+        draft = (ROOT / "automation" / "CONFIG_V23_DRAFT.md").read_text(
+            encoding="utf-8")
+        for token in ("草案", "未部署", "不切换生产", "AUTOMATION_PROMPT_V23_FULL.md",
+                      "HEARTBEAT_INTERVAL_SECONDS", "recovered_after_failed",
+                      "原始快照", "run_id"):
+            self.assertIn(token, draft, f"config draft missing {token!r}")
+        production = (ROOT / "automation" / "CONFIG.md").read_text(encoding="utf-8")
+        self.assertIn("当前执行 v2，v2.2 未部署", production,
+                      "production CONFIG must remain UNCHANGED")
+        self.assertNotIn("当前执行 v2.3", production)
+
+    def test_workflow_is_untouched(self):
+        wf = (ROOT / ".github" / "workflows" / "ai-team-poll.yml").read_text(
+            encoding="utf-8")
+        self.assertIn("python scripts/ai_team_poll_test.py", wf)
+        self.assertNotIn("run_all_tests.py", wf)
+        self.assertNotIn("ai_team_round3_test.py", wf)
+
+
+# ---------------------------------------------------------------------------
+# 5. Muse archive + evidence map (directive item 5)
+# ---------------------------------------------------------------------------
+class ArchiveAndEvidenceMap(unittest.TestCase):
+    def test_muse_round1_and_round2_are_archived_with_honest_provenance(self):
+        r1 = (ROOT / "automation" / "MUSE_ROUND1_P1_P7_ARCHIVE.md").read_text(
+            encoding="utf-8")
+        r2 = (ROOT / "automation" / "MUSE_ROUND2_REPORT_ARCHIVE.md").read_text(
+            encoding="utf-8")
+        for token in ("P1", "P7", "原文", "检索", "推定", "待补正"):
+            self.assertIn(token, r1, f"round-1 archive missing {token!r}")
+        for token in ("C1", "C5", "第二轮", "原文", "检索", "推定", "待补正",
+                      "GPT 总负责人指令"):
+            self.assertIn(token, r2, f"round-2 archive missing {token!r}")
+
+    def test_evidence_map_covers_every_p_and_c_item(self):
+        text = (ROOT / "automation" / "ROUND3_EVIDENCE_MAP.md").read_text(
+            encoding="utf-8")
+        for i in range(1, 8):
+            self.assertIn(f"P{i}", text)
+        for i in range(1, 6):
+            self.assertIn(f"C{i}", text)
+        for token in ("代码位置", "测试", "日志", "提交 SHA", "未验证"):
+            self.assertIn(token, text)
+
+    def test_round3_report_exists_and_marks_undeployed_state(self):
+        text = (ROOT / "automation" / "ROUND3_REMEDIATION_REPORT.md").read_text(
+            encoding="utf-8")
+        for token in ("未合并", "未部署", "PAUSED", "零失败", "100", "10",
+                      "提交 SHA", "未验证"):
+            self.assertIn(token, text)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

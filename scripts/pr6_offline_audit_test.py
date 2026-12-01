@@ -325,49 +325,36 @@ class PersistFailureLocalGit(unittest.TestCase):
 
 class IsolatedConcurrency(unittest.TestCase):
     def test_single_winner_for_simultaneous_claims(self):
-        class Conflict(Exception):
-            pass
+        """FIXED (Muse round-2 / GPT round-3 item 1).
 
-        class Store:
-            def __init__(self, value):
-                self.value = value
-                self.sha = poll.git_blob_sha(json.dumps(value, sort_keys=True))
-                self.lock = threading.Lock()
-
-            def write(self, value, seen_sha):
-                with self.lock:
-                    if seen_sha != self.sha:
-                        raise Conflict("stale blob sha (HTTP 409 equivalent)")
-                    self.value = value
-                    self.sha = poll.git_blob_sha(json.dumps(value, sort_keys=True))
+        The old harness passed ``store.sha`` - the CURRENT sha, evaluated at
+        write time - so a thread starting after the winner had committed could
+        present the NEW sha and also succeed. It was not a CAS on the original
+        snapshot. Now every thread reads an immutable (value, sha) Snapshot at
+        the read barrier and must present THAT sha at the write barrier.
+        """
+        from cas_harness import (  # local import keeps this module standalone
+            SnapshotStore, StaleSnapshot, assert_single_winner, two_phase_race,
+        )
 
         start = {"version": 3, "items": [{"path": "tasks/a.md", "blob_sha": "S"}],
                  "blocked": [], "claims": []}
-        store = Store(start)
-        barrier = threading.Barrier(2)
-        outcomes = []
+        store = SnapshotStore(start)
+        original_sha = store.sha
 
-        def consumer(worker):
-            barrier.wait()
-            try:
-                claimed = poll.claim_task_with_identity(
-                    store.value, "tasks/a.md", "S", worker,
-                    at="2026-12-01T11:00:00Z")
-                if claimed is None:
-                    raise Conflict("claim already held by the other worker")
-                store.write(claimed, store.sha)
-                outcomes.append("ok")
-            except Conflict:
-                outcomes.append("conflict")
+        def action(worker, snapshot, s):
+            claimed = poll.claim_task_with_identity(
+                snapshot.value, "tasks/a.md", "S", worker,
+                at="2026-12-01T11:00:00Z")
+            if claimed is None:
+                raise StaleSnapshot("claim already held by the other worker")
+            s.cas_write(snapshot, claimed, kind=f"claim:{worker}")
 
-        threads = [threading.Thread(target=consumer, args=(f"w{i}",)) for i in range(2)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(sorted(outcomes), ["conflict", "ok"])
+        outcomes, snapshots = two_phase_race(store, ("w1", "w2"), action)
+        assert_single_winner(self, store, outcomes, snapshots, original_sha)
         self.assertEqual(store.value["version"], 4)
         self.assertEqual(len(store.value["claims"]), 1)
+        self.assertEqual(store.value["items"], start["items"], "I1: items untouched")
 
 
 if __name__ == "__main__":

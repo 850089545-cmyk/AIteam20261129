@@ -28,6 +28,11 @@ import ai_team_poll as poll  # noqa: E402
 
 NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
 PAST = "2026-12-01T08:00:00Z"
+# A LIVE, but old enough to renew, lease timestamp (1h before NOW). The v2.3
+# heartbeat policy correctly refuses to renew an already-expired lease or one
+# that is younger than HEARTBEAT_INTERVAL_SECONDS, so renewal tests must start
+# from a fresh lease instead of the 4h-old PAST used in the v2.2 suite.
+RECENT = "2026-12-01T11:00:00Z"
 FUTURE = "2026-12-01T20:00:00Z"
 WORKER = "workbuddy-hourly-01"
 OTHER = "workbuddy-hourly-99"
@@ -114,13 +119,26 @@ class LeaseRenewal(unittest.TestCase):
         self.q = empty_queue(items=[{"path": PATH, "blob_sha": SHA}])
 
     def test_claim_with_identity_has_unique_run_id_and_expiry(self):
+        # v2.3 round-3 (GPT directive item 3): EVERY independent attempt gets
+        # a UNIQUE run_id. The stable execution_identity() is now scope_id.
         out = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=PAST)
         self.assertIsNotNone(out)
         self.assertEqual(out["version"], 2)
         claim = out["claims"][0]
-        self.assertEqual(claim["run_id"], poll.execution_identity(WORKER, PATH, SHA))
+        self.assertTrue(claim["run_id"].startswith("run-"))
+        self.assertEqual(claim["scope_id"], poll.execution_identity(WORKER, PATH, SHA))
+        self.assertEqual(claim["started_at"], PAST)
+        self.assertEqual(claim["last_heartbeat_at"], PAST)
+        self.assertEqual(claim["heartbeat_interval_seconds"],
+                         poll.HEARTBEAT_INTERVAL_SECONDS)
+        self.assertEqual(claim["max_renewals"], poll.MAX_LEASE_RENEWALS)
         self.assertEqual(claim["lease_expires_at"], poll.lease_expiry(PAST))
         self.assertEqual(claim["renew_count"], 0)
+        # A second independent attempt of the SAME task must differ (stronger
+        # than the old "equals stable identity" assertion).
+        again = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=PAST)
+        self.assertNotEqual(claim["run_id"], again["claims"][0]["run_id"])
+        self.assertEqual(claim["scope_id"], again["claims"][0]["scope_id"])
         self.assertEqual(self.q["version"], 1, "input is never mutated")
 
     def test_execution_identity_is_stable_and_worker_scoped(self):
@@ -130,7 +148,7 @@ class LeaseRenewal(unittest.TestCase):
         self.assertNotEqual(a, poll.execution_identity(WORKER, PATH, "b" * 40))
 
     def test_heartbeat_renews_only_with_matching_run_id(self):
-        claimed = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=PAST)
+        claimed = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=RECENT)
         run_id = claimed["claims"][0]["run_id"]
         stamp = iso(NOW)
         renewed = poll.heartbeat_claim(claimed, PATH, SHA, WORKER, run_id, at=stamp)
@@ -147,18 +165,84 @@ class LeaseRenewal(unittest.TestCase):
         self.assertFalse(poll.claim_is_stale(renewed["claims"][0], now=NOW))
 
     def test_heartbeat_keeps_other_claims_and_blocks_premature_takeover(self):
-        claimed = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=PAST)
+        claimed = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=RECENT)
         foreign = {"path": "tasks/b.md", "blob_sha": "b" * 40,
                    "worker": OTHER, "claimed_at": iso(NOW - timedelta(minutes=1))}
         claimed["claims"].append(foreign)
         run_id = claimed["claims"][0]["run_id"]
         renewed = poll.heartbeat_claim(claimed, PATH, SHA, WORKER, run_id,
-                                       at=iso(NOW - timedelta(minutes=1)))
+                                       at=iso(NOW))
+        self.assertIsNotNone(renewed)
         self.assertEqual(renewed["claims"][1], foreign)
         self.assertEqual(poll.classify_claim(renewed, PATH, SHA, WORKER, NOW),
                          "own_fresh")
         self.assertIsNone(poll.takeover_claim_with_identity(
             renewed, PATH, SHA, OTHER, at=iso(NOW), now=NOW))
+
+    def test_heartbeat_policy_rejects_too_soon_and_exhausted_and_timeout(self):
+        claimed = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=RECENT)
+        entry = claimed["claims"][0]
+        run_id = entry["run_id"]
+        # Too soon: less than HEARTBEAT_INTERVAL_SECONDS after the last beat.
+        too_soon = iso(NOW - timedelta(hours=1) + timedelta(minutes=1))
+        self.assertEqual(
+            poll.lease_policy_decision(entry, WORKER, run_id, too_soon),
+            "heartbeat_too_soon")
+        self.assertIsNone(poll.heartbeat_claim(
+            claimed, PATH, SHA, WORKER, run_id, at=too_soon))
+        # Renewal budget exhausted -> timeout exit, never a silent renewal.
+        exhausted = {**entry, "renew_count": poll.MAX_LEASE_RENEWALS}
+        self.assertEqual(
+            poll.lease_policy_decision(exhausted, WORKER, run_id, iso(NOW)),
+            "timeout_exit")
+        self.assertIsNone(poll.heartbeat_claim(
+            {**claimed, "claims": [exhausted, *claimed["claims"][1:]]},
+            PATH, SHA, WORKER, run_id, at=iso(NOW)))
+        # Wall-clock ceiling exceeded -> timeout exit.
+        overtime = iso(NOW + timedelta(seconds=poll.MAX_TASK_RUNTIME_SECONDS + 1))
+        self.assertEqual(
+            poll.lease_policy_decision(entry, WORKER, run_id, overtime),
+            "timeout_exit")
+        # Identity and ownership guards remain strict.
+        self.assertEqual(
+            poll.lease_policy_decision(entry, OTHER, run_id, iso(NOW)),
+            "not_owner")
+        self.assertEqual(
+            poll.lease_policy_decision(entry, WORKER, "run-forged", iso(NOW)),
+            "run_id_mismatch")
+        self.assertEqual(
+            poll.lease_policy_decision(entry, WORKER, run_id, iso(NOW)),
+            "renew")
+
+    def test_timeout_exit_is_terminal_and_never_a_new_attempt(self):
+        claimed = poll.claim_task_with_identity(self.q, PATH, SHA, WORKER, at=RECENT)
+        old_run = claimed["claims"][0]["run_id"]
+        overtime = iso(NOW + timedelta(seconds=poll.MAX_TASK_RUNTIME_SECONDS + 1))
+        self.assertEqual(
+            poll.lease_policy_decision(claimed["claims"][0], WORKER,
+                                       old_run, overtime), "timeout_exit")
+        # A takeover after the timeout is a genuinely NEW attempt: it must get
+        # a different run_id, while result naming stays idempotent.
+        expired = {**claimed, "claims": [
+            {**claimed["claims"][0], "claimed_at": PAST}]}
+        # Nobody may take over its OWN claim (that is a renew, not a takeover).
+        self.assertIsNone(poll.takeover_claim_with_identity(
+            expired, PATH, SHA, WORKER, at=overtime, now=NOW))
+        # A DIFFERENT worker may take over an expired claim, and that is a new
+        # independent attempt with a brand-new run_id.
+        taken = poll.takeover_claim_with_identity(
+            expired, PATH, SHA, OTHER, at=overtime, now=NOW)
+        self.assertIsNotNone(taken)
+        self.assertNotEqual(taken["claims"][0]["run_id"], old_run)
+        self.assertEqual(taken["claims"][0]["worker"], OTHER)
+        self.assertEqual(taken["claims"][0]["scope_id"],
+                         poll.execution_identity(OTHER, PATH, SHA))
+        self.assertEqual(taken["claims"][0]["started_at"], overtime)
+        # Result idempotency is keyed on the task, NOT on the transient run id.
+        self.assertEqual(poll.deterministic_result_path(PATH, SHA),
+                         poll.deterministic_result_path(PATH, SHA))
+        self.assertNotIn(taken["claims"][0]["run_id"],
+                         poll.deterministic_result_path(PATH, SHA))
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +259,8 @@ class TakeoverAndCleanup(unittest.TestCase):
         claim = out["claims"][0]
         self.assertEqual(claim["worker"], WORKER)
         self.assertEqual(claim["taken_over_from"], OTHER)
-        self.assertEqual(claim["run_id"], poll.execution_identity(WORKER, PATH, SHA))
+        self.assertTrue(claim["run_id"].startswith("run-"))
+        self.assertEqual(claim["scope_id"], poll.execution_identity(WORKER, PATH, SHA))
         self.assertEqual(out["version"], 2)
 
     def test_future_dated_claim_is_stale_not_an_immortal_lease(self):
@@ -317,35 +402,33 @@ class IsolatedRuntimeReplay(unittest.TestCase):
         self.assertTrue((state / "processed.json").exists())
 
     def test_concurrent_claims_have_exactly_one_winner(self):
-        rel = "automation/state/queue.json"
-        self.fs.create(rel, json.dumps(empty_queue(
-            items=[{"path": PATH, "blob_sha": SHA}]), ensure_ascii=False, indent=2) + "\n")
-        barrier = threading.Barrier(2)
-        outcomes = []
+        """FIXED (Muse round-2 / GPT round-3 item 1): original-snapshot CAS.
 
-        def consumer(worker):
-            barrier.wait()
-            try:
-                text, seen_sha = self.fs.read(rel)
-                claimed = poll.claim_task_with_identity(
-                    json.loads(text), PATH, SHA, worker, at=PAST)
-                if claimed is None:
-                    raise Conflict("claim already held by the other worker")
-                self.fs.write(rel, json.dumps(claimed, ensure_ascii=False, indent=2) + "\n",
-                              seen_sha)
-                outcomes.append("ok")
-            except Conflict:
-                outcomes.append("conflict")
+        The old harness read the file INSIDE the racer after a single barrier,
+        so a thread could read the winner's already-committed bytes and present
+        that new sha (both succeed). Now both threads capture an immutable
+        (value, sha) snapshot at the read barrier and present THAT sha.
+        """
+        from cas_harness import (  # local import keeps this module standalone
+            SnapshotStore, StaleSnapshot, assert_single_winner, two_phase_race,
+        )
 
-        threads = [threading.Thread(target=consumer, args=(f"w{i}",)) for i in range(2)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(sorted(outcomes), ["conflict", "ok"])
-        final = json.loads(self.fs.read(rel)[0])
-        self.assertEqual(final["version"], 2)
-        self.assertEqual(len(final["claims"]), 1)
+        start = empty_queue(items=[{"path": PATH, "blob_sha": SHA}])
+        store = SnapshotStore(start)
+        original_sha = store.sha
+
+        def action(worker, snapshot, s):
+            claimed = poll.claim_task_with_identity(
+                snapshot.value, PATH, SHA, worker, at=PAST)
+            if claimed is None:
+                raise StaleSnapshot("claim already held by the other worker")
+            s.cas_write(snapshot, claimed, kind=f"claim:{worker}")
+
+        outcomes, snapshots = two_phase_race(store, ("w1", "w2"), action)
+        assert_single_winner(self, store, outcomes, snapshots, original_sha)
+        self.assertEqual(store.value["version"], 2)
+        self.assertEqual(len(store.value["claims"]), 1)
+        self.assertEqual(store.value["items"], start["items"])
 
     def test_interruption_recovery_produces_exactly_one_result(self):
         """Crash AFTER the 进行中 write: resume, one result, clean claim."""

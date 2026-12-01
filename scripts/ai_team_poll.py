@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -70,6 +71,24 @@ CLOCK_SKEW_TOLERANCE_SECONDS = 300
 SELFTEST_PREFIXES = ("zz-selftest-", "selftest-", "_selftest-", "zz-mock-", "mock-")
 SELFTEST_DIR_MARKERS = ("/selftest/", "/__selftest__/", "/mocks/")
 SELFTEST_REASON = "selftest_isolated"
+
+# ---------------------------------------------------------------------------
+# v2.3 round-3 lease policy (Muse round-2 / GPT round-3 directive item 3)
+# ---------------------------------------------------------------------------
+# A long-running task MUST send a heartbeat at least this often. A heartbeat
+# arriving earlier is rejected (no version bump, no renewal quota consumed),
+# so a hot loop cannot churn the queue or postpone the timeout forever.
+HEARTBEAT_INTERVAL_SECONDS = 600
+# Hard ceiling on lease renewals for ONE execution attempt. Reaching it is a
+# timeout exit, not a fresh attempt: the worker records a failure and releases
+# its claim instead of living forever behind a perpetually renewed lease.
+MAX_LEASE_RENEWALS = 12
+# Absolute wall-clock ceiling for one attempt, measured from started_at.
+# 2h initial lease + 12 x 600s renewals = 4h of legitimate work; the extra
+# hour is slack so a slow-but-healthy worker is never killed at the boundary.
+MAX_TASK_RUNTIME_SECONDS = 18000
+# Timeout exits are terminal; they must never be silently retried.
+TIMEOUT_REASON = "lease_timeout_exit"
 
 
 def now_iso() -> str:
@@ -783,9 +802,30 @@ def build_candidates(
 
 
 def execution_identity(worker: str, path: str, blob_sha: str) -> str:
-    """Stable unique execution id: one (worker, path, blob_sha) == one run."""
+    """Stable TASK SCOPE id (not an attempt id).
+
+    v2.3 round-3: this id is deliberately stable for a (worker, path,
+    blob_sha) triple, and is used as ``scope_id`` in claims so result
+    idempotency can be keyed on the task, not on a transient attempt. The
+    per-attempt identity is ``new_run_id()``.
+    """
     raw = f"{worker}|{path}|{blob_sha}".encode("utf-8")
     return "run-" + hashlib.sha256(raw).hexdigest()[:16]
+
+
+def new_run_id(worker: str = "", path: str = "", blob_sha: str = "",
+               at: str | None = None) -> str:
+    """A UNIQUE id for EVERY independent execution attempt.
+
+    GPT round-3 directive item 3: two consecutive attempts of the same task
+    must never share a run_id, even for the same worker and blob_sha. UUID4
+    guarantees uniqueness without a shared counter (workers run in different
+    processes/hosts). Result idempotency does NOT depend on this id: it is
+    keyed on deterministic_result_path(path, blob_sha).
+    """
+    stamp = at or now_iso()
+    raw = f"{worker}|{path}|{blob_sha}|{stamp}|{uuid.uuid4().hex}".encode("utf-8")
+    return "run-" + hashlib.sha256(raw).hexdigest()[:24]
 
 
 def lease_expiry(stamp: str, ttl: int = CLAIM_TTL_SECONDS) -> str:
@@ -809,9 +849,15 @@ def find_claim_index(claims: list[dict], path: str, blob_sha: str) -> int | None
 
 
 def claim_task_with_identity(
-    queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None
+    queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None,
+    run_id: str | None = None,
 ) -> dict | None:
-    """Claim + unique run id + lease expiry, CAS-persisted by the caller."""
+    """Claim + UNIQUE per-attempt run id + lease policy, CAS-persisted by caller.
+
+    ``run_id`` may be supplied only when re-attaching to an existing attempt
+    (never for a new one). A fresh independent attempt always gets a new id.
+    ``scope_id`` stays stable for the task so result idempotency is unaffected.
+    """
     out = claim_task(queue, path, blob_sha, worker, at)
     if out is None:
         return None
@@ -821,20 +867,85 @@ def claim_task_with_identity(
     if idx is None:
         return None
     claims[idx] = {**claims[idx],
-                   "run_id": execution_identity(worker, path, blob_sha),
+                   "run_id": run_id or new_run_id(worker, path, blob_sha, stamp),
+                   "scope_id": execution_identity(worker, path, blob_sha),
+                   "started_at": stamp,
+                   "last_heartbeat_at": stamp,
                    "lease_expires_at": lease_expiry(stamp),
-                   "renew_count": 0}
+                   "renew_count": 0,
+                   "heartbeat_interval_seconds": HEARTBEAT_INTERVAL_SECONDS,
+                   "max_renewals": MAX_LEASE_RENEWALS,
+                   "max_runtime_seconds": MAX_TASK_RUNTIME_SECONDS}
     return {**out, "claims": claims}
+
+
+def heartbeat_due(claim: dict, at: str | None = None,
+                  interval: int = HEARTBEAT_INTERVAL_SECONDS) -> bool:
+    """Whether enough time has passed since the last heartbeat/claim."""
+    stamp = parse_ts(at or now_iso())
+    last = parse_ts(claim.get("last_heartbeat_at") or claim.get("claimed_at") or "")
+    if stamp is None or last is None:
+        return True  # malformed timestamps must not skip the policy checks
+    return (stamp - last).total_seconds() >= interval
+
+
+def renewal_budget_exhausted(
+    claim: dict, max_renewals: int = MAX_LEASE_RENEWALS
+) -> bool:
+    return int(claim.get("renew_count", 0)) >= max_renewals
+
+
+def runtime_exceeded(claim: dict, at: str | None = None,
+                     max_runtime: int = MAX_TASK_RUNTIME_SECONDS) -> bool:
+    """Hard wall-clock ceiling measured from the attempt's started_at."""
+    stamp = parse_ts(at or now_iso())
+    started = parse_ts(claim.get("started_at") or claim.get("claimed_at") or "")
+    if stamp is None or started is None:
+        return False
+    return (stamp - started).total_seconds() > max_runtime
+
+
+def lease_policy_decision(
+    claim: dict, worker: str, run_id: str, at: str | None = None,
+    interval: int = HEARTBEAT_INTERVAL_SECONDS,
+    max_renewals: int = MAX_LEASE_RENEWALS,
+    max_runtime: int = MAX_TASK_RUNTIME_SECONDS,
+) -> str:
+    """One of: renew / heartbeat_too_soon / renewal_limit / timeout_exit /
+    not_owner / run_id_mismatch / stale."""
+    if str(claim.get("worker", "")) != worker:
+        return "not_owner"
+    expected = claim.get("run_id") or execution_identity(
+        worker, str(claim.get("path", "")), str(claim.get("blob_sha", "")))
+    if expected != run_id:
+        return "run_id_mismatch"
+    # Timeout exit is checked BEFORE staleness: an over-budget / over-runtime
+    # attempt must terminate as a FAILURE (not be silently taken over), which
+    # is the whole point of the round-3 timeout mechanism. If stale came first
+    # it would always win for long-running tasks and mask the timeout.
+    if runtime_exceeded(claim, at, max_runtime):
+        return "timeout_exit"
+    if renewal_budget_exhausted(claim, max_renewals):
+        return "timeout_exit"
+    if claim_is_stale(claim, parse_ts(at or now_iso())):
+        return "stale"
+    if not heartbeat_due(claim, at, interval):
+        return "heartbeat_too_soon"
+    return "renew"
 
 
 def heartbeat_claim(
     queue: dict, path: str, blob_sha: str, worker: str, run_id: str,
     at: str | None = None, ttl: int = CLAIM_TTL_SECONDS,
+    enforce_policy: bool = True,
 ) -> dict | None:
     """Long task renews its OWN lease; prevents premature takeover.
 
-    A different worker, or the same worker with a different run id, cannot
-    refresh this lease. Each renewal is counted and timestamped for audit.
+    v2.3 round-3: renewals are now bounded. A heartbeat that arrives too
+    early, exceeds MAX_LEASE_RENEWALS, or passes MAX_TASK_RUNTIME_SECONDS is
+    refused (None) instead of extending the lease. The caller MUST treat a
+    ``timeout_exit`` policy decision as a terminal failure, never as a fresh
+    attempt. Legacy callers may pass enforce_policy=False for raw renewal.
     """
     claims = active_claims(queue)
     idx = find_claim_index(claims, path, blob_sha)
@@ -847,6 +958,10 @@ def heartbeat_claim(
     if expected != run_id:
         return None
     stamp = at or now_iso()
+    if enforce_policy:
+        decision = lease_policy_decision(entry, worker, run_id, stamp)
+        if decision != "renew":
+            return None
     claims[idx] = {**entry,
                    "claimed_at": stamp,
                    "last_heartbeat_at": stamp,
@@ -858,8 +973,9 @@ def heartbeat_claim(
 def takeover_claim_with_identity(
     queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None,
     now: datetime | None = None, ttl: int = CLAIM_TTL_SECONDS,
+    run_id: str | None = None,
 ) -> dict | None:
-    """Take over an EXPIRED foreign claim and start a fresh unique run."""
+    """Take over an EXPIRED foreign claim and start a NEW unique attempt."""
     out = takeover_claim(queue, path, blob_sha, worker, at, now, ttl)
     if out is None:
         return None
@@ -869,9 +985,15 @@ def takeover_claim_with_identity(
     if idx is None:
         return None
     claims[idx] = {**claims[idx],
-                   "run_id": execution_identity(worker, path, blob_sha),
+                   "run_id": run_id or new_run_id(worker, path, blob_sha, stamp),
+                   "scope_id": execution_identity(worker, path, blob_sha),
+                   "started_at": stamp,
+                   "last_heartbeat_at": stamp,
                    "lease_expires_at": lease_expiry(stamp, ttl),
-                   "renew_count": 0}
+                   "renew_count": 0,
+                   "heartbeat_interval_seconds": HEARTBEAT_INTERVAL_SECONDS,
+                   "max_renewals": MAX_LEASE_RENEWALS,
+                   "max_runtime_seconds": MAX_TASK_RUNTIME_SECONDS}
     return {**out, "claims": claims}
 
 
@@ -924,6 +1046,141 @@ def gate_decision(
     if status in STATUS_ALLOWED:
         return "execute"
     return "skip_unknown_status"
+
+
+# ---------------------------------------------------------------------------
+# v2.3 round-3: recovered_after_failed closeout (GPT directive item 2)
+# ---------------------------------------------------------------------------
+def recovered_failed_closeout_plan(
+    root: Path, queue: dict, processed: dict,
+    path: str, blob_sha: str, worker: str,
+    run_id: str | None = None, at: str | None = None,
+    reason: str = "boundary_blocked", task_text: str | None = None,
+) -> dict:
+    """PURE planner for the recovered_after_failed terminal branch.
+
+    The v2.3 gate returns ``recovered_after_failed`` but previously had NO
+    closeout: no result confirmation, no ledger check, no claim cleanup and
+    therefore no proof that a second round could not re-execute the task.
+    This planner produces an ordered, CAS-ready write list covering exactly
+    those four requirements. It writes NOTHING by itself.
+
+    Four guarantees:
+      1. Result confirmation  - find_prior_result() is consulted; a second
+         result file is NEVER created (results/ stays append-only, I5).
+      2. Ledger update        - a (path, blob_sha) entry is ensured with an
+         explicit status=failed; an existing entry is never duplicated.
+      3. Claim cleanup        - only this worker's matching claim is removed;
+         items / blocked / policy are copied verbatim (I1).
+      4. Re-execution guard   - ledger_blocks() stays True and gate_decision()
+         still returns recovered_after_failed, never "execute".
+    """
+    stamp = at or now_iso()
+    candidate = {"path": path, "blob_sha": blob_sha, "source": "residual_claim"}
+
+    # (1) Result confirmation - read only, never create / overwrite / delete.
+    prior = find_prior_result(root, path, blob_sha)
+    result_confirmation = {
+        "prior_result": prior,
+        "create_result": False,
+        "delete_result": False,
+        "note": ("prior result found; confirmed, no second file"
+                 if prior else
+                 "failed task has no success result; none is fabricated"),
+    }
+
+    # (2) Ledger update - idempotent, append-only, version + 1 only on change.
+    state = ledger_status(processed, path, blob_sha)
+    ledger = {
+        **processed,
+        "items": [dict(i) for i in processed.get("items", [])],
+    }
+    if state == "failed":
+        ledger_action, ledger_changed = "already_recorded_failed", False
+    elif state is not None:
+        # Never overwrite a successful/legacy entry with a failure marker.
+        ledger_action, ledger_changed = "preserved_existing_" + state, False
+    else:
+        ledger["items"].append({
+            "path": path, "blob_sha": blob_sha,
+            "executed_at": stamp, "worker": worker,
+            "run_id": run_id, "result": prior,
+            "status": "failed", "reason": reason,
+        })
+        ledger["version"] = int(ledger.get("version", 0)) + 1
+        ledger_action, ledger_changed = "append_failed_marker", True
+
+    # (3) Claim cleanup - strictly own, (path, blob_sha, run_id) matched.
+    cleaned = cleanup_own_claim(queue, path, blob_sha, worker, run_id)
+    if cleaned is None:
+        queue_after, claim_action, claim_removed = queue, "no_own_claim", 0
+    else:
+        queue_after = cleaned
+        claim_action = "removed_own_claim"
+        claim_removed = len(active_claims(queue)) - len(active_claims(cleaned))
+
+    # (4) Terminal status must stay failed; never flip back to a pending state.
+    status = read_field(task_text or "", STATUS_FIELDS)
+    if status.startswith("失败"):
+        status_action, status_text = "keep_failed_terminal", task_text
+    elif task_text is not None and status:
+        status_action = "set_failed_terminal"
+        status_text = set_status(task_text, f"失败（{reason}）")
+    else:
+        status_action, status_text = "not_applicable", task_text
+
+    writes = []
+    if status_action == "set_failed_terminal":
+        writes.append({"path": path, "content": status_text, "sha": "task_file"})
+    if ledger_changed:
+        writes.append({"path": f"{STATE_DIR}/processed.json",
+                       "content": write_json_payload(ledger), "sha": "ledger_file"})
+    if claim_removed:
+        writes.append({"path": f"{STATE_DIR}/queue.json",
+                       "content": write_json_payload(queue_after), "sha": "queue_file"})
+
+    text_for_gate = status_text if status_text is not None else "状态：失败（原因）\n"
+    return {
+        "decision": "recovered_after_failed",
+        "result_confirmation": result_confirmation,
+        "ledger": {"action": ledger_action, "changed": ledger_changed,
+                   "status": ledger_status(ledger, path, blob_sha),
+                   "value": ledger},
+        "claim_cleanup": {"action": claim_action, "removed": claim_removed,
+                          "value": queue_after},
+        "status": {"action": status_action, "text": status_text},
+        "writes": writes,
+        "reexecution_blocked": (
+            ledger_blocks(ledger, path, blob_sha)
+            and gate_decision(candidate, text_for_gate, root, ledger)
+            != "execute"
+        ),
+        "gate_after": gate_decision(candidate, text_for_gate, root, ledger),
+        "task_terminal": "待审核",
+        "never_mark_completed": True,
+    }
+
+
+def write_json_payload(value) -> str:
+    """Exact bytes write_json() would produce, for CAS write planning."""
+    return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+
+
+def apply_recovered_failed_closeout(plan: dict, reader, writer) -> list[dict]:
+    """Execute a closeout plan with CAS on the ORIGINAL blob sha of each file.
+
+    ``reader(rel) -> (text, sha)`` and ``writer(rel, content, sha) -> new_sha``
+    are injected so the same code path works offline and against the GitHub
+    Contents API. Every write presents the sha it just read; a 409 equivalent
+    propagates to the caller (single attempt, no retry - I7/I9).
+    """
+    evidence = []
+    for step in plan["writes"]:
+        _, seen_sha = reader(step["path"])
+        new_sha = writer(step["path"], step["content"], seen_sha)
+        evidence.append({"path": step["path"], "presented_sha": seen_sha,
+                         "new_sha": new_sha})
+    return evidence
 
 
 if __name__ == "__main__":
