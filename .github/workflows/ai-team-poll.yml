@@ -1,0 +1,93 @@
+name: AI team task poll (plan A)
+
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+  push:
+    branches:
+      - 'automation/**'
+    paths:
+      - '.github/workflows/**'
+      - 'scripts/**'
+      - 'automation/**'
+      - 'tasks/**'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'scripts/**'
+      - 'automation/**'
+      - 'tasks/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-team-poll
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm Python 3.11 runtime
+        run: python --version
+      - name: Full offline regression (all 6 modules via run_all_tests.py)
+        run: python scripts/run_all_tests.py
+      - name: Dry-run scan against real tasks
+        run: python scripts/ai_team_poll.py --root . --dry-run
+
+  queue:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build queue (check only, never executes tasks)
+        id: poll
+        run: python scripts/ai_team_poll.py --root .
+      - name: Commit state only when the queue actually changed
+        if: steps.poll.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Only the two files the producer can legitimately change. Never
+          # stage the whole state dir: a concurrent consumer write to
+          # processed.json/baseline.json must not be committed by this job.
+          git add -- automation/state/queue.json automation/state/health.json
+          if git diff --cached --quiet; then
+            echo "No staged changes"
+          else
+            git commit -m "chore(auto): refresh AI team task queue"
+            git push
+          fi
+      # A failing poll exits 1, so every default step above is skipped and the
+      # health/error writes would die with the runner. That made the 3-strike
+      # breaker and errors.md permanently unverifiable in production.
+      #
+      # The persistence script recomputes the breaker from the REMOTE tip on
+      # every attempt and stages ONLY errors.md + health.json. A rejected push
+      # is retried with a fresh read, so two concurrent failures cannot lose
+      # each other's increment or overwrite queue.json / processed.json.
+      - name: Persist failure state (CAS retry, two files only)
+        if: failure()
+        env:
+          FAILURE_MESSAGE: ${{ steps.poll.outputs.failure_message }}
+        run: |
+          message="${FAILURE_MESSAGE:-poll step failed without a reason}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python scripts/persist_failure.py --root . --branch main --message "$message"

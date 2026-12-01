@@ -1,0 +1,188 @@
+{
+  "runs": [
+    {
+      "run_id": "46644024593",
+      "run_url": "https://github.com/850089545-cmyk/AIteam20261129/actions/runs/46644024593",
+      "event": "push",
+      "head_sha": "8e1a9cc9ef0b08a0134ee1adb0f5ef4e21e3c2f7",
+      "head_branch": "automation/plan-a-poll",
+      "status": "completed",
+      "conclusion": "success",
+      "run_started_at": "2026-12-01T12:13:38Z",
+      "updated_at": "2026-12-01T12:13:56Z",
+      "run_attempt": 1,
+      "jobs": [
+        {
+          "job_id": 142630369258,
+          "name": "verify",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-01T12:13:41Z",
+          "completed_at": "2026-12-01T12:13:56Z",
+          "html_url": "https://github.com/850089545-cmyk/AIteam20261129/actions/runs/46644024593/job/142630369258",
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 3,
+              "name": "Run actions/setup-python@v5",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 4,
+              "name": "Confirm Python 3.11 runtime",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 5,
+              "name": "Full offline regression (all 6 modules via run_all_tests.py)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 6,
+              "name": "Dry-run scan against real tasks",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 11,
+              "name": "Post Run actions/setup-python@v5",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 12,
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 13,
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "job_id": 142630372375,
+          "name": "queue",
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-01T12:13:39Z",
+          "completed_at": "2026-12-01T12:13:39Z",
+          "html_url": "https://github.com/850089545-cmyk/AIteam20261129/actions/runs/46644024593/job/142630372375",
+          "steps": []
+        }
+      ]
+    },
+    {
+      "run_id": "46644031999",
+      "run_url": "https://github.com/850089545-cmyk/AIteam20261129/actions/runs/46644031999",
+      "event": "pull_request",
+      "head_sha": "8e1a9cc9ef0b08a0134ee1adb0f5ef4e21e3c2f7",
+      "head_branch": "automation/plan-a-poll",
+      "status": "completed",
+      "conclusion": "success",
+      "run_started_at": "2026-12-01T12:13:41Z",
+      "updated_at": "2026-12-01T12:14:09Z",
+      "run_attempt": 1,
+      "jobs": [
+        {
+          "job_id": 142630533893,
+          "name": "verify",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-01T12:13:59Z",
+          "completed_at": "2026-12-01T12:14:08Z",
+          "html_url": "https://github.com/850089545-cmyk/AIteam20261129/actions/runs/46644031999/job/142630533893",
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 3,
+              "name": "Run actions/setup-python@v5",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 4,
+              "name": "Confirm Python 3.11 runtime",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 5,
+              "name": "Full offline regression (all 6 modules via run_all_tests.py)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 6,
+              "name": "Dry-run scan against real tasks",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 11,
+              "name": "Post Run actions/setup-python@v5",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 12,
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "number": 13,
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "job_id": 142630535854,
+          "name": "queue",
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-01T12:13:56Z",
+          "completed_at": "2026-12-01T12:13:56Z",
+          "html_url": "https://github.com/850089545-cmyk/AIteam20261129/actions/runs/46644031999/job/142630535854",
+          "steps": []
+        }
+      ]
+    }
+  ],
+  "log_body_access": {
+    "endpoint_tried": "https://api.github.com/repos/850089545-cmyk/AIteam20261129/actions/jobs/142630369258/logs",
+    "http_status": 403,
+    "reason": "Must have admin rights to Repository; connector exposes no Actions-log tool",
+    "consequence": "CI stdout is not retrievable; step conclusions + local reproducible run are the evidence"
+  }
+}
