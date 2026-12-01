@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Single entry point for EVERY offline regression suite in PR #6.
+
+This is the proposed CI hook. Wiring it into .github/workflows/ is a workflow
+change and therefore REQUIRES prior owner approval - the workflow file itself
+is deliberately untouched by the remediation commit.
+
+Run: python scripts/run_all_tests.py
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+MODULES = (
+    "ai_team_poll_test",           # 45 - producer / CAS / concurrency / failure
+    "ai_team_recovery_test",       # 24 - lease, recovery candidates, idempotency
+    "pr6_offline_audit_test",      # 16 - shipped contract + local git replay
+    "ai_team_remediation_test",    # 16 - isolation, heartbeat, recovery replay
+)
+
+
+def main() -> int:
+    total = 0
+    failed = []
+    for name in MODULES:
+        suite = unittest.defaultTestLoader.loadTestsFromName(name)
+        result = unittest.TextTestRunner(verbosity=0, stream=sys.stderr).run(suite)
+        count = suite.countTestCases()
+        bad = len(result.failures) + len(result.errors)
+        total += count
+        print(f"{name}: {count} cases | {bad} failed")
+        if not result.wasSuccessful():
+            failed.append(name)
+    print(f"TOTAL: {total} cases across {len(MODULES)} modules | "
+          f"failed modules: {', '.join(failed) if failed else 'none'}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
