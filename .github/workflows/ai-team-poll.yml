@@ -62,7 +62,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add automation/state/
+          # Only the two files the producer can legitimately change. Never
+          # stage the whole state dir: a concurrent consumer write to
+          # processed.json/baseline.json must not be committed by this job.
+          git add -- automation/state/queue.json automation/state/health.json
           if git diff --cached --quiet; then
             echo "No staged changes"
           else
@@ -71,23 +74,18 @@ jobs:
           fi
       # A failing poll exits 1, so every default step above is skipped and the
       # health/error writes would die with the runner. That made the 3-strike
-      # breaker and errors.md permanently unverifiable in production. This step
-      # runs on failure and commits only automation/state/.
-      - name: Persist failure state (breaker + error log)
+      # breaker and errors.md permanently unverifiable in production.
+      #
+      # The persistence script recomputes the breaker from the REMOTE tip on
+      # every attempt and stages ONLY errors.md + health.json. A rejected push
+      # is retried with a fresh read, so two concurrent failures cannot lose
+      # each other's increment or overwrite queue.json / processed.json.
+      - name: Persist failure state (CAS retry, two files only)
         if: failure()
+        env:
+          FAILURE_MESSAGE: ${{ steps.poll.outputs.failure_message }}
         run: |
-          if [ ! -d automation/state ]; then
-            echo "automation/state not present; nothing to persist"
-            exit 0
-          fi
+          message="${FAILURE_MESSAGE:-poll step failed without a reason}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # --ignore-removal: a missing baseline.json must never be committed
-          # as a deletion, not even on the failure path.
-          git add --ignore-removal automation/state
-          if git diff --cached --quiet; then
-            echo "no failure state to persist"
-            exit 0
-          fi
-          git commit -m "chore(auto): record poll failure state (breaker + errors.md)"
-          git push || { git pull --rebase --autostash --no-edit && git push; }
+          python scripts/persist_failure.py --root . --branch main --message "$message"
