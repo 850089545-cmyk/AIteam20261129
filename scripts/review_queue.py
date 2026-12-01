@@ -197,8 +197,17 @@ def backfill_needed(
     current = find_review_entry(review, task, blob_sha, latest) if latest else None
     if current is None:
         return True
-    # An open or completed entry means the index already reflects the facts.
-    return current.get("status") not in (REVIEW_PENDING, REVIEW_CLAIMED, REVIEWED)
+    # FIX F1/F2 (GPT-WB-20261202-07): backfill is the crash-recovery predicate
+    # for the narrow window between consumer closeout and review enqueue, where
+    # there is NO index entry at all. Any existing entry for this key means the
+    # index already reflects the facts, so NO backfill is needed.
+    # In particular:
+    #   * returned_for_fix: rework not done yet -> must NOT be re-enqueued as a
+    #     fresh round (F1: burned round 2 / spurious GPT escalation).
+    #   * escalated: terminal verdict -> must not be reopened (F2).
+    # Re-enqueueing after genuine rework goes through the NORMAL enqueue path
+    # with a NEW run_id/result, never through this backfill predicate.
+    return False
 
 
 def claim_lease_plan(
