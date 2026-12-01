@@ -113,8 +113,9 @@
 
 | commit | 内容 |
 |---|---|
-| 见回填提交 | 代码 / 测试补正（5 个脚本 + 新增验收测试模块） |
-| 见回填提交 | 文档补正（V23、FULL、CONFIG 草案、两份报告、本文件、验证日志） |
+| `b3cd8fbd50c665983f64ac5ac5981f38ae0d6f11` | 代码 / 测试补正（4 个脚本修改 + 新增验收测试模块 `scripts/ai_team_acceptance_test.py`） |
+| `3035841fbd02720ca765e8972c3125c7c2ed6b55` | 文档补正（V23、FULL、CONFIG 草案、两份报告、本文件、验证日志） |
+| `ac965ea55e6f6db074f580d4f90088c281719ab6` | 补正批次 100/10 压力验证逐轮原始日志（JSON + Markdown） |
 
 > 上一批次真实 SHA（保留供追溯）：`8c8c2588b748abf8c9487f761c29c107cc344fcf`、`f8d4fb2824fb195e99cb8e6d1fcd530aa28b6dbb`、`e10cfd141dfd440708f16e11a53a9cc8a0fed925`、`73ccb1f3f7ec9d7a81544624872f3fd228e70fcb`；Muse 审核资料归档：`f85f3bed7e91af3acaedd27c0ae63cd56fadb158`。
 
