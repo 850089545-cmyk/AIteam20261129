@@ -11,11 +11,13 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from itertools import count
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ai_team_poll as poll  # noqa: E402
+import persist_failure as pf  # noqa: E402
 
 
 def task(status: str, owner: str = "WorkBuddy", extra: str = "") -> str:
@@ -300,7 +302,10 @@ class PlanASimulation(unittest.TestCase):
             code = poll.run(self.root, False, None)
         self.assertEqual(code, 1)
         self.assertFalse(self.queue().exists(), "no queue may be written")
-        self.assertEqual(output.read_text(encoding="utf-8").splitlines(), ["changed=false"])
+        lines = output.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(any(line.startswith("failure_message=") and "baseline.json" in line
+                            for line in lines), lines)
+        self.assertIn("changed=false", lines)
         health = json.loads(
             (self.root / "automation" / "state" / "health.json").read_text(encoding="utf-8")
         )
@@ -758,6 +763,172 @@ class ProducerConsumerConcurrency(unittest.TestCase):
         }
         self.assertTrue(before.issubset(after), "no file may be removed")
         self.assertIn("tasks/e.md", after)
+
+
+class ClaimRecovery(unittest.TestCase):
+    """Lease semantics: an interrupted claim must be resumable, never duplicated."""
+
+    NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "results").mkdir()
+        self.q = {
+            "version": 3,
+            "items": [{"path": "tasks/a.md", "blob_sha": "SHA_A"}],
+            "blocked": [],
+            "claims": [],
+            "policy": {},
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def claim(self, worker, age_seconds, **extra):
+        at = (self.NOW - timedelta(seconds=age_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        entry = {
+            "path": "tasks/a.md", "blob_sha": "SHA_A",
+            "worker": worker, "claimed_at": at, **extra,
+        }
+        self.q["claims"] = [entry]
+        return self.q
+
+    def test_fresh_claim_is_a_live_lease_and_is_not_stale(self):
+        self.claim("w1", 60)
+        self.assertEqual(
+            poll.classify_claim(self.q, "tasks/a.md", "SHA_A", "w1", self.NOW),
+            "own_fresh",
+        )
+        self.assertFalse(poll.claim_is_stale(self.q["claims"][0], self.NOW))
+
+    def test_expired_own_claim_becomes_resumable(self):
+        self.claim("w1", poll.CLAIM_TTL_SECONDS + 1)
+        self.assertEqual(
+            poll.classify_claim(self.q, "tasks/a.md", "SHA_A", "w1", self.NOW),
+            "own_stale",
+        )
+
+    def test_missing_timestamp_is_stale_not_a_permanent_lock(self):
+        self.q["claims"] = [{"path": "tasks/a.md", "blob_sha": "SHA_A", "worker": "w1"}]
+        self.assertTrue(poll.claim_is_stale(self.q["claims"][0], self.NOW))
+        self.assertEqual(
+            poll.classify_claim(self.q, "tasks/a.md", "SHA_A", "w1", self.NOW),
+            "own_stale",
+        )
+
+    def test_other_worker_fresh_claim_is_never_touched(self):
+        self.claim("w2", 60)
+        self.assertEqual(
+            poll.classify_claim(self.q, "tasks/a.md", "SHA_A", "w1", self.NOW),
+            "other_fresh",
+        )
+        self.assertIsNone(
+            poll.takeover_claim(self.q, "tasks/a.md", "SHA_A", "w1",
+                                at=self.NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), now=self.NOW)
+        )
+
+    def test_renew_own_stale_claim_keeps_other_claims_and_preserves_purity(self):
+        self.claim("w1", poll.CLAIM_TTL_SECONDS + 1)
+        self.q["claims"].append({
+            "path": "tasks/b.md", "blob_sha": "SHA_B",
+            "worker": "w2", "claimed_at": "2026-12-01T11:59:00Z",
+        })
+        before = json.loads(json.dumps(self.q))
+        stamp = self.NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+        renewed = poll.renew_claim(self.q, "tasks/a.md", "SHA_A", "w1", at=stamp)
+        self.assertEqual(before, self.q, "input must not be mutated")
+        self.assertEqual(renewed["version"], 4)
+        self.assertEqual(renewed["claims"][0]["claimed_at"], stamp)
+        self.assertEqual(renewed["claims"][0]["renewed_at"], stamp)
+        self.assertEqual(renewed["claims"][1], before["claims"][1])
+        self.assertEqual(
+            poll.classify_claim(renewed, "tasks/a.md", "SHA_A", "w1", self.NOW),
+            "own_fresh",
+        )
+
+    def test_takeover_of_expired_foreign_claim_is_auditable_and_exclusive(self):
+        self.claim("w2", poll.CLAIM_TTL_SECONDS + 5)
+        before = json.loads(json.dumps(self.q))
+        stamp = self.NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+        taken = poll.takeover_claim(self.q, "tasks/a.md", "SHA_A", "w1", at=stamp, now=self.NOW)
+        self.assertEqual(before, self.q)
+        self.assertEqual(taken["version"], 4)
+        self.assertEqual(taken["claims"][0]["taken_over_from"], "w2")
+        self.assertEqual(taken["claims"][0]["worker"], "w1")
+        self.assertEqual(taken["claims"][0]["claimed_at"], stamp)
+        self.assertEqual(len(taken["claims"]), 1)
+        self.assertIsNone(
+            poll.takeover_claim(taken, "tasks/a.md", "SHA_A", "w1", at=stamp),
+            "cannot take over your own claim",
+        )
+
+    def test_processed_ledger_is_an_idempotency_gate(self):
+        processed = {"items": [
+            {"path": "tasks/a.md", "blob_sha": "SHA_A", "status": "executed"}
+        ]}
+        self.assertTrue(poll.already_executed(processed, "tasks/a.md", "SHA_A"))
+        self.assertFalse(poll.already_executed(processed, "tasks/a.md", "SHA_B"))
+        failed = {"items": [
+            {"path": "tasks/a.md", "blob_sha": "SHA_A", "status": "failed"}
+        ]}
+        self.assertFalse(poll.already_executed(failed, "tasks/a.md", "SHA_A"))
+
+    def test_prior_result_detection_prevents_duplicate_execution(self):
+        self.assertIsNone(poll.find_prior_result(self.root, "tasks/a.md", "SHA_A"))
+        marker = self.root / "results" / "a-20261201T100000Z.md"
+        marker.write_text(
+            "task=tasks/a.md\nblob_sha=SHA_A\n", encoding="utf-8"
+        )
+        self.assertEqual(
+            poll.find_prior_result(self.root, "tasks/a.md", "SHA_A"),
+            "results/a-20261201T100000Z.md",
+        )
+        self.assertIsNone(poll.find_prior_result(self.root, "tasks/a.md", "SHA_B"))
+        deterministic = self.root / "results" / "b-SHA_A1234567.md"
+        deterministic.write_text("other metadata\n", encoding="utf-8")
+        self.assertEqual(
+            poll.find_prior_result(self.root, "tasks/b.md", "SHA_A1234567890"),
+            "results/b-SHA_A1234567.md",
+        )
+
+
+class PersistFailureLogic(unittest.TestCase):
+    """Pure helpers used by the CAS-retry failure persistence script."""
+
+    def test_append_error_is_idempotent_and_only_appends(self):
+        existing = "# log\n\n- 2026-12-01T10:00:00Z | first\n"
+        once = pf.append_error(existing, "second", "2026-12-01T11:00:00Z")
+        twice = pf.append_error(once, "second", "2026-12-01T11:00:00Z")
+        self.assertEqual(once, twice)
+        self.assertTrue(once.startswith(existing))
+        self.assertIn("- 2026-12-01T11:00:00Z | second\n", once)
+
+    def test_bump_health_counts_from_the_supplied_remote_value(self):
+        remote = json.dumps({"consecutive_failures": 2, "paused": False,
+                             "max_consecutive_failures": 3})
+        result = json.loads(pf.bump_health(remote, "boom", "2026-12-01T12:00:00Z", 3))
+        self.assertEqual(result["consecutive_failures"], 3)
+        self.assertTrue(result["paused"])
+        self.assertEqual(result["paused_at"], "2026-12-01T12:00:00Z")
+        self.assertEqual(result["last_error"], "boom")
+
+    def test_bump_health_keeps_an_existing_pause_timestamp(self):
+        remote = json.dumps({"consecutive_failures": 3, "paused": True,
+                             "paused_at": "2026-12-01T09:00:00Z"})
+        result = json.loads(pf.bump_health(remote, "again", "2026-12-01T12:00:00Z", 3))
+        self.assertEqual(result["paused_at"], "2026-12-01T09:00:00Z")
+        self.assertEqual(result["consecutive_failures"], 4)
+
+    def test_emit_failure_reaches_github_output_even_on_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "output"
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}):
+                poll.emit_failure("missing state file(s): baseline.json")
+            self.assertEqual(
+                out.read_text(encoding="utf-8"),
+                "failure_message=missing state file(s): baseline.json\n",
+            )
 
 
 if __name__ == "__main__":

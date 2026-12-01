@@ -55,7 +55,7 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 - 所有冲突方**单次不重试**（符合第 6 节），由下一个调度周期用新快照重做；因此不会互相回滚，也不会丢失更新。
 - 离线并发测试用真实线程 + 文件级 blob sha CAS 模拟 GitHub 409，覆盖三消费者同抢一任务、生产者持过期 revision、过期 sha 改状态、台账并发追加、多轮混合竞争；结果见 `DEPLOYMENT_REPORT.md` 第 9 节。
 - **未改动 `.github/workflows/`**：真实环境里生产者的文件级保护由 `git push` 的快进检查提供，消费者的由 `create_or_update_file` 的 sha 检查提供；本节的 CAS 函数是同一语义的离线可验证实现。
-- **实现状态（2026-11-30 08:55 UTC 更新）**：本节协议已在测试分支上由 `automation/AUTOMATION_PROMPT.md` v2 指令完整实现并在 PR 测试分支验证（领取 CAS、状态 CAS、结果回传、台账 CAS、claim 清理、并发不覆盖）。但 v2 **尚未部署**：WorkBuddy 每小时自动化 `fe517472-...` 仍执行 v1 指令，且硬编码只读 `main`。历史审计与逐项核对见 `automation/CONSUMER_AUDIT.md`；修复与验证证据见 `automation/PROTOCOL_FIXES.md`、`automation/PROMPT_V2_TEST_REPORT.md`。在切换指令并处理分支问题前，不得据此认定生产消费者已按本协议运行。
+- **实现状态（2026-12-01 更新）**：本节协议已在测试分支上由 `automation/AUTOMATION_PROMPT.md` **v2.1** 指令实现并验证（领取/续租/接管 CAS、状态 CAS、结果回传、台账 CAS、claim 清理、执行前幂等门禁、并发不覆盖）。上一版 v2 的「残留 claim 一律跳过」已被修复，详见 `automation/RECOVERY_FIXES.md`。**更正历史说法**：WorkBuddy 每小时自动化 `fe517472-...` 当前执行的是 **v2**（不是 v1；owner 于 2026-12-01 曾授权更新过一次），与 v2.1 存在 12 项差异，逐项见 `automation/AUTOMATION_CONSISTENCY.md`。v2.1 **尚未部署**，该自动化仍硬编码只读 `main`。验证证据见 `automation/PROMPT_V2_TEST_REPORT.md`、`automation/CLOSURE_TEST_REPORT.md`。在切换指令并处理分支问题前，不得据此认定生产消费者已按本协议运行。
 
 ## 5. 状态机与结果落盘
 
@@ -70,7 +70,7 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 - 单次运行内**不重试**。失败追加一行到 `automation/state/errors.md`（只追加，不删除），含 UTC 时间与错误原因；任务状态置 `失败（原因）`；`(path, sha)` 记入台账防止反复触发。
 - `automation/state/health.json` 累计连续失败次数，达到 3 次置 `paused=true`，之后所有扫描直接跳过，需人工确认后恢复。
 - 命中敏感词（付费/采购/付款/部署/发布/删除/权限/密钥/API Key/对外发送/发信/上架等）的任务进入队列的 `blocked`，**不执行**，状态建议置 `待人工确认`，暂停等待人工批准。
-- **持久化要求（本轮修复）**：检查层脚本失败时退出 1，默认步骤会被跳过；`queue` 作业因此新增 `if: failure()` 的 `Persist failure state` 步骤，只提交 `automation/state/`，并用 `git add --ignore-removal` 防止把缺失的 baseline 提交成文件删除。消费者侧的 errors/health 由 v2 指令用 API 带 sha 写入，本身即产生提交。熔断后的人工恢复使用 `python scripts/ai_team_poll.py --reset-failures`，会留下 `reset_at` / `reset_reason`。
+- **持久化要求（2026-12-01 加固）**：检查层脚本失败时退出 1，默认步骤会被跳过；`queue` 作业的 `if: failure()` 步骤现在调用 `scripts/persist_failure.py`：每次从远端 tip 重算 `errors.md` / `health.json` 增量，只暂存这两个文件，push 被拒后带 CAS 重试（最多 5 次），因此并发失败不会互相覆盖计数或覆盖 `queue.json` / `processed.json` / `baseline.json`。成功步骤也收窄为只暂存 `queue.json` + `health.json`。消费者侧的 errors/health 由 v2.1 指令用 API 带 sha 写入，本身即产生提交。熔断后的人工恢复使用 `python scripts/ai_team_poll.py --reset-failures`，会留下 `reset_at` / `reset_reason`。
 - `baseline.json` 或 `processed.json` 缺失时脚本拒绝扫描（exit 1 + 错误记录），不再以空默认值静默关闭历史任务与去重保护。
 
 ## 7. 权限限制（硬边界）
@@ -90,4 +90,4 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 
 ## 8. 验证状态声明
 
-离线模拟测试只能证明脚本逻辑正确，**不能证明 GitHub Actions 已按 schedule 实际运行，也不能证明 WorkBuddy 自动化已实际触发**。只有 PR 合并到默认分支并出现真实 Actions run、以及自动化按 v2 指令产生真实运行记录之后，相应机制才算验证通过。测试分支上的协议验证（含真实 API 409、claims 并发、失败持久化语义）见 `automation/PROMPT_V2_TEST_REPORT.md`；历史部署记录见 `automation/DEPLOYMENT_REPORT.md`。未验证项一律标注为「部分启用 / 未验证」。
+离线模拟测试只能证明脚本逻辑正确，**不能证明 GitHub Actions 已按 schedule 实际运行，也不能证明 WorkBuddy 自动化已实际触发**。只有 PR 合并到默认分支并出现真实 Actions run、以及自动化按 v2.1 指令产生真实运行记录之后，相应机制才算验证通过。测试分支上的协议验证（含真实 API 409、残留 claim 恢复、过期 claim 接管、失败持久化并发语义）见 `automation/PROMPT_V2_TEST_REPORT.md` 与 `automation/CLOSURE_TEST_REPORT.md`；历史部署记录见 `automation/DEPLOYMENT_REPORT.md`。未验证项一律标注为「部分启用 / 未验证」。

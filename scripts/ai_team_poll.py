@@ -47,6 +47,11 @@ OPT_IN_RE = re.compile(
 
 STATE_DIR = "automation/state"
 MAX_CONSECUTIVE_FAILURES = 3
+# A claim is a lease, not a permanent lock. An unexpired claim is a live lease;
+# once older than CLAIM_TTL_SECONDS it may be resumed by its own worker or
+# taken over by another worker. 7200s = two hourly automation cycles, chosen so
+# a single long task cannot be stolen while its worker is still mid-execution.
+CLAIM_TTL_SECONDS = 7200
 # A missing baseline silently disables the "historical tasks never run" rule and
 # a missing ledger silently disables dedupe. Both are refused, not defaulted.
 REQUIRED_STATE = ("baseline.json", "processed.json")
@@ -180,6 +185,157 @@ def complete_task(queue: dict, path: str, blob_sha: str, worker: str) -> dict | 
         )
     ]
     return {**queue, "version": int(queue.get("version", 0)) + 1, "claims": remaining}
+
+
+def parse_ts(value: str) -> datetime | None:
+    """Parse the UTC timestamp format used by claimed_at / detected_at."""
+    if not value:
+        return None
+    try:
+        return datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
+    except (ValueError, TypeError):
+        return None
+
+
+def claim_is_stale(
+    claim: dict, now: datetime | None = None, ttl: int = CLAIM_TTL_SECONDS
+) -> bool:
+    """A claim is stale when its lease expired or its timestamp is unreadable.
+
+    Legacy claims written by v1/v2 had a claimed_at, but treating a missing or
+    malformed timestamp as stale is deliberate: a claim without a timestamp can
+    otherwise pin a task forever.
+    """
+    at = parse_ts(claim.get("claimed_at", ""))
+    if at is None:
+        return True
+    now = now or datetime.now(timezone.utc)
+    return (now - at).total_seconds() >= ttl
+
+
+def classify_claim(
+    queue: dict,
+    path: str,
+    blob_sha: str,
+    worker: str,
+    now: datetime | None = None,
+    ttl: int = CLAIM_TTL_SECONDS,
+) -> str:
+    """Return one of: none / own_fresh / own_stale / other_fresh / other_stale.
+
+    Candidate selection must NOT skip a stale claim: skipping is exactly what
+    made an interrupted task permanently unrecoverable in v2.
+    """
+    found = next(
+        (
+            item for item in active_claims(queue)
+            if (str(item.get("path")), str(item.get("blob_sha"))) == (path, blob_sha)
+        ),
+        None,
+    )
+    if found is None:
+        return "none"
+    prefix = "own" if str(found.get("worker", "")) == worker else "other"
+    return prefix + ("_stale" if claim_is_stale(found, now, ttl) else "_fresh")
+
+
+def renew_claim(
+    queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None
+) -> dict | None:
+    """Same worker resumes its own stale claim: refresh the lease, version+1.
+
+    Only that one claim entry is touched; every other claim is copied verbatim.
+    An expired lease is renewed with a fresh claimed_at and a renewed_at marker
+    so the audit trail shows the task was resumed, not silently re-claimed.
+    """
+    claims = active_claims(queue)
+    index = next(
+        (
+            i for i, item in enumerate(claims)
+            if (str(item.get("path")), str(item.get("blob_sha"))) == (path, blob_sha)
+        ),
+        None,
+    )
+    if index is None or str(claims[index].get("worker", "")) != worker:
+        return None
+    stamp = at or now_iso()
+    claims[index] = {
+        **claims[index],
+        "worker": worker,
+        "claimed_at": stamp,
+        "renewed_at": stamp,
+    }
+    return {**queue, "version": int(queue.get("version", 0)) + 1, "claims": claims}
+
+
+def takeover_claim(
+    queue: dict, path: str, blob_sha: str, worker: str, at: str | None = None,
+    now: datetime | None = None, ttl: int = CLAIM_TTL_SECONDS,
+) -> dict | None:
+    """Take over ONLY an expired claim held by a different worker.
+
+    A fresh claim from another worker is never touched. The old worker, path,
+    blob_sha and takeover time are recorded so the handover is auditable. The
+    staleness check lives here (not only in the caller) so the guard cannot be
+    bypassed by a caller that forgets to classify the claim first.
+    """
+    claims = active_claims(queue)
+    index = next(
+        (
+            i for i, item in enumerate(claims)
+            if (str(item.get("path")), str(item.get("blob_sha"))) == (path, blob_sha)
+        ),
+        None,
+    )
+    if index is None or str(claims[index].get("worker", "")) == worker:
+        return None
+    # A live lease from another worker is untouchable - this is the core
+    # no-duplicate-execution guarantee under concurrency.
+    if not claim_is_stale(claims[index], now, ttl):
+        return None
+    stamp = at or now_iso()
+    claims[index] = {
+        "path": path,
+        "blob_sha": blob_sha,
+        "worker": worker,
+        "claimed_at": stamp,
+        "taken_over_from": str(claims[index].get("worker", "")),
+        "taken_over_at": stamp,
+    }
+    return {**queue, "version": int(queue.get("version", 0)) + 1, "claims": claims}
+
+
+def already_executed(processed: dict, path: str, blob_sha: str) -> bool:
+    """True when a successful execution was already recorded for this pair."""
+    return any(
+        (str(item.get("path")), str(item.get("blob_sha"))) == (path, blob_sha)
+        and str(item.get("status", "executed")) == "executed"
+        for item in processed.get("items", [])
+    )
+
+
+def find_prior_result(root: Path, path: str, blob_sha: str) -> str | None:
+    """Locate a result file written for this exact (path, blob_sha).
+
+    This is the second idempotency gate: a crash between writing the result and
+    clearing the claim must not produce a second result with a new timestamp.
+    Looks for the explicit `task=`/`blob_sha=` markers first, then a deterministic
+    filename of the form <stem>-<sha12>.md.
+    """
+    results = root / "results"
+    if not results.is_dir():
+        return None
+    markers = (f"task={path}", f"blob_sha={blob_sha}")
+    for candidate in sorted(results.glob("*.md")):
+        text = candidate.read_text(encoding="utf-8", errors="replace")
+        if all(marker in text for marker in markers):
+            return candidate.relative_to(root).as_posix()
+    deterministic = results / f"{Path(path).stem}-{blob_sha[:12]}.md"
+    if deterministic.exists():
+        return deterministic.relative_to(root).as_posix()
+    return None
 
 
 def preserve_claims(previous: dict, result: dict) -> dict:
@@ -367,6 +523,20 @@ def emit_output(changed: bool) -> None:
             handle.write(f"changed={'true' if changed else 'false'}\n")
 
 
+def emit_failure(message: str) -> None:
+    """Expose the failure reason to the workflow's `if: failure()` step.
+
+    Outputs written to GITHUB_OUTPUT survive a failing step, so the persistence
+    step can receive the exact reason without re-deriving it from a possibly
+    stale local errors.md. Newlines are collapsed: GitHub step outputs are
+    single-line in our failure paths.
+    """
+    target = os.environ.get("GITHUB_OUTPUT")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write("failure_message=" + message.replace("\n", " ") + "\n")
+
+
 def run(root: Path, dry_run: bool, expect_revision: int | None) -> int:
     state_dir = root / STATE_DIR
     health = load_json(state_dir / "health.json", {"paused": False})
@@ -388,15 +558,18 @@ def run(root: Path, dry_run: bool, expect_revision: int | None) -> int:
         state = record_failure(root, message)
         print(f"FAILED: {message}", file=sys.stderr)
         print(f"consecutive_failures={state['consecutive_failures']} paused={state['paused']}")
+        emit_failure(message)
         emit_output(False)
         return 1
 
     try:
         result = scan(root)
     except Exception as exc:  # no retry: record once and stop
-        state = record_failure(root, f"scan failed: {type(exc).__name__}: {exc}")
+        message = f"scan failed: {type(exc).__name__}: {exc}"
+        state = record_failure(root, message)
         print(f"FAILED: {exc}", file=sys.stderr)
         print(f"consecutive_failures={state['consecutive_failures']} paused={state['paused']}")
+        emit_failure(message)
         emit_output(False)
         return 1
 
