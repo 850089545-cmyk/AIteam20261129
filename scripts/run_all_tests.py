@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Single entry point for EVERY offline regression suite in PR #6.
 
-This is the proposed CI hook. Wiring it into .github/workflows/ is a workflow
-change and therefore REQUIRES prior owner approval - the workflow file itself
-is deliberately untouched by the remediation commit.
+Since C5 was authorised on 2026-12-01 this IS the CI hook that the verify job
+runs under Python 3.11. Module counts come from suite.countTestCases(), so the
+TOTAL changes honestly whenever a test is added or removed. The workflow calls
+this runner instead of hard-coding any individual module.
 
 Run: python scripts/run_all_tests.py
 """

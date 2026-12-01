@@ -562,12 +562,18 @@ class StandaloneV23Documents(unittest.TestCase):
                       "production CONFIG must remain UNCHANGED")
         self.assertNotIn("当前执行 v2.3", production)
 
-    def test_workflow_is_untouched(self):
+    def test_c5_wiring_is_limited_to_the_verify_step(self):
         wf = (ROOT / ".github" / "workflows" / "ai-team-poll.yml").read_text(
             encoding="utf-8")
-        self.assertIn("python scripts/ai_team_poll_test.py", wf)
-        self.assertNotIn("run_all_tests.py", wf)
+        self.assertIn("python-version: '3.11'", wf)
+        self.assertIn("python scripts/run_all_tests.py", wf)
+        self.assertNotIn("python scripts/ai_team_poll_test.py", wf)
+        # CI must NEVER hard-code one module: run_all_tests.MODULES is the
+        # only source of truth, so newly added tests are counted honestly.
         self.assertNotIn("ai_team_round3_test.py", wf)
+        self.assertIn("cron: '3,13,23,33,43,53 * * * *'", wf)
+        self.assertIn("ref: main", wf)
+        self.assertIn("python scripts/ai_team_poll.py --root . --dry-run", wf)
 
 
 # ---------------------------------------------------------------------------

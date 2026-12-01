@@ -82,27 +82,36 @@ class ShippedContract(unittest.TestCase):
         config = repo_text("automation/CONFIG.md")
         self.assertIn("当前执行 v2，v2.2 未部署", config)
 
-    def test_workflow_static_safety_contract_unchanged(self):
+    def test_c5_workflow_static_safety_contract_still_holds(self):
         wf = repo_text(".github/workflows/ai-team-poll.yml")
         self.assertIn("contents: read", wf)
         self.assertIn("contents: write", wf)
         self.assertIn("group: ai-team-poll", wf)
         self.assertIn("cancel-in-progress: false", wf)
         self.assertIn("if: github.event_name == 'schedule'", wf)
-        self.assertIn("python scripts/ai_team_poll_test.py", wf)
+        self.assertIn("python-version: '3.11'", wf)
+        self.assertIn("python scripts/run_all_tests.py", wf)
+        self.assertNotIn("python scripts/ai_team_poll_test.py", wf)
         self.assertIn("git add -- automation/state/queue.json automation/state/health.json", wf)
         self.assertIn("if: failure()", wf)
         self.assertIn("python scripts/persist_failure.py --root . --branch main", wf)
         self.assertNotIn("secrets.", wf, "workflow must not reference Secrets")
 
-    def test_PENDING_offline_suites_await_workflow_approval(self):
-        """Changing .github/workflows/ needs prior owner approval: not done."""
+    def test_c5_all_offline_suites_are_wired_via_the_single_entry_point(self):
+        """C5 approval (2026-12-01) wired the full suite; no module is hard-coded."""
         wf = repo_text(".github/workflows/ai-team-poll.yml")
+        self.assertIn("python scripts/run_all_tests.py", wf)
         for name in ("ai_team_recovery_test.py", "pr6_offline_audit_test.py",
-                     "ai_team_remediation_test.py", "run_all_tests.py"):
+                     "ai_team_remediation_test.py", "ai_team_round3_test.py",
+                     "ai_team_acceptance_test.py"):
             self.assertNotIn(name, wf)
-        self.assertTrue((REPO_ROOT / "scripts" / "run_all_tests.py").exists(),
-                        "the proposed single CI entry point must be committed")
+        runner = (REPO_ROOT / "scripts" / "run_all_tests.py").read_text(
+            encoding="utf-8")
+        for mod in ("ai_team_poll_test", "ai_team_recovery_test",
+                    "pr6_offline_audit_test", "ai_team_remediation_test",
+                    "ai_team_round3_test", "ai_team_acceptance_test"):
+            self.assertIn('"' + mod + '"', runner,
+                          f"{mod} must stay in the CI suite")
 
     def test_PENDING_closure_harness_still_absent(self):
         """Historical CLOSURE_TEST_REPORT evidence is still not reproducible."""

@@ -296,14 +296,27 @@ class OfficialC4AndBoundaries(unittest.TestCase):
             self.assertIn(token, text)
         self.assertGreater(len(text), 8000, "a standalone prompt cannot be a delta")
 
-    def test_production_config_and_workflow_are_unchanged(self):
+    def test_production_config_unchanged_and_c5_wiring_bounded(self):
         production = doc("CONFIG.md")
         self.assertIn("当前执行 v2，v2.2 未部署", production)
         self.assertNotIn("当前执行 v2.3", production)
         wf = (ROOT / ".github" / "workflows" / "ai-team-poll.yml").read_text(
             encoding="utf-8")
-        self.assertIn("python scripts/ai_team_poll_test.py", wf)
-        self.assertNotIn("run_all_tests.py", wf)
+        # C5 (authorised 2026-12-01): verify runs the FULL suite on Python 3.11.
+        self.assertIn("python-version: '3.11'", wf)
+        self.assertIn("python scripts/run_all_tests.py", wf)
+        self.assertNotIn("python scripts/ai_team_poll_test.py", wf,
+                        "the single-module verify command must be gone")
+        # Every other pre-C5 safety invariant stays intact.
+        for token in ("contents: read", "contents: write",
+                      "group: ai-team-poll", "cancel-in-progress: false",
+                      "if: github.event_name == 'schedule'",
+                      "if: github.event_name != 'schedule'", "ref: main",
+                      "git add -- automation/state/queue.json automation/state/health.json",
+                      "if: failure()",
+                      "python scripts/persist_failure.py --root . --branch main"):
+            self.assertIn(token, wf, f"pre-C5 workflow contract lost: {token}")
+        self.assertNotIn("secrets.", wf)
 
     def test_c4_second_item_and_c5_are_explicitly_not_claimed_as_passed(self):
         draft = doc("CONFIG_V23_DRAFT.md")
