@@ -40,6 +40,8 @@ jobs:
         run: python --version
       - name: Full offline regression (all 6 modules via run_all_tests.py)
         run: python scripts/run_all_tests.py
+      - name: v2.4 review-integration suite (separate runner, Python 3.11)
+        run: python scripts/run_v24_tests.py
       - name: Dry-run scan against real tasks
         run: python scripts/ai_team_poll.py --root . --dry-run
 
