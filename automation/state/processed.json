@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "policy": "One entry per executed (path, blob_sha). Written by the WorkBuddy hourly automation AFTER a successful result commit. The poll script skips any pair already present here.",
   "items": [
     {
@@ -29,6 +29,14 @@
       "executed_at": "2026-12-01T12:11:00Z",
       "worker": "workbuddy-hourly-01",
       "result": "results/zz-selftest-claim-recovery-69161cee42d4.md",
+      "status": "executed"
+    },
+    {
+      "path": "tasks/zz-selftest-claim-takeover.md",
+      "blob_sha": "07bc35a84b90b06901e975331618f4c8411a7ea4",
+      "executed_at": "2026-12-01T12:22:00Z",
+      "worker": "workbuddy-hourly-01",
+      "result": "results/zz-selftest-claim-takeover-07bc35a84b90.md",
       "status": "executed"
     }
   ]
