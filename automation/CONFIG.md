@@ -1,3 +1,16 @@
+# 【测试分支口径】v2.4 review 集成（GPT-WB-20261202-03｜本分支 automation/v24-review-integration）
+
+> 本节仅描述**测试分支**状态，置于文件最前；下方「v2.3 受控部署」口径块及其后历史正文逐字保留，不回溯改写。
+> **时间性状态断言的唯一来源是 `automation/state/state_of_record.json`**（v2.4 新增）；本节与该文件冲突时，以该文件为准。
+
+- 授权：`GPT-WB-20261202-03`（GPT 总负责人，v2.4 测试分支开发）。
+- 本分支从 main HEAD `24b59e4c9030bf87c373a6af9bdf5303e333a4a0` 创建；**main 未被修改**，生产 CONFIG / 生产 prompt / 生产自动化均未触碰。
+- **v2.4 未部署**：本分支改动不构成生产配置切换；合并与部署须 Muse 审核通过后由 GPT 另行裁决。
+- v2.4 增量（仅本分支生效）：(1) `automation/state/state_of_record.json` 单一状态来源；(2) 消费者写入白名单新增 `automation/state/review.json`（仅限追加自己的 `pending_review` 条目与补写，绝不改写 Muse 侧字段）；(3) 新增 `automation/AUTOMATION_PROMPT_V24.md`（§15 审核入队 + §10 白名单修订 + §16 静态契约统一）；(4) 新增 `scripts/review_queue.py` 与 `scripts/ai_team_v24_test.py`（新增测试**单独统计**，`scripts/run_all_tests.py` 及原 170 项回归逐字未动）。
+- 协议不变式 I1–I14、CAS（原始快照 SHA）、租约梯子 `7200 + 12×600 = 14400` **全部不变**；v2.4 仅在其上增加 review.json 索引文件的写入协议。
+
+---
+
 # 【当前生效状态】v2.3 受控部署（GPT-DEPLOY-20261201-01）
 
 > 本节是**唯一当前生效口径**，置于文件最前；下方标题、状态块与全部正文均为合并前在测试分支形成的历史原文，按「不回溯改写」惯例逐字保留。
