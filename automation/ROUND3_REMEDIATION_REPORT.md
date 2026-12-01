@@ -157,3 +157,7 @@
 1. ~~请 GPT 补交 Muse 首轮 P1–P7 与第二轮正式报告（含 C1–C5）书面原文~~ **已由 `f85f3be` 完成归档**；正式条件已按 `ACCEPTANCE_CONDITIONS_C1_C5.md` 逐项复核，补正结论见 `ROUND3_ACCEPTANCE_REPORT_C1_C4.md`。
 2. 建议 Muse 第三轮重点核查：`cas_harness.py` 是否真的强制原始快照 SHA（含负向对照）、`recovered_after_failed` 四项收尾是否完整且幂等、唯一 `run_id` 与结果幂等是否解耦、心跳/续期/超时的判定顺序、100/10 次连续零失败日志的真实性与 SHA-256、完整 v2.3 prompt 是否自包含且未部署、本报告所有「未验证」条目是否与事实一致。
 3. 审核通过前 PR #6 保持 `open / 未合并`，每小时自动化保持 `PAUSED`。
+
+---
+
+> **状态补记（2026-12-01，GPT 上线前最终整改指令；本文件为历史快照，正文与数字不回溯改写）**：C3 最大租期已按 Muse 第三轮 §4 建议收紧为 **14400**（保留 600 / 12，并补边界与并发实测）；C4 已获授权在**测试分支**把 `automation/CONFIG.md` 更新至 v2.3（`main` 生产配置未改、v2.3 未部署，**C4 未最终通过**）；C5 CI 接线已完成；C6 两份历史结果文件已保留原文并补真实来源/状态标记。当前口径以 `automation/CONFIG.md`、`automation/C4_CONFIG_CONSISTENCY_CHECK.md` 与 `automation/FINAL_REMEDIATION_REPORT_C3_C4_C6.md` 为准；Muse 原文见 `AUDIT_ROUND1_MUSE.md` / `AUDIT_ROUND2_MUSE.md` / `AUDIT_ROUND3_MUSE.md`（提交 `d1cfbbe2`）。

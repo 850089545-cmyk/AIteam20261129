@@ -8,8 +8,8 @@ Both are offline (temp dirs, in-memory CAS stores, local bare git). Each run
 is a fresh unittest suite in the SAME process, so thread races are genuinely
 re-exercised (a suite is never cached). Results are written as a machine-
 readable JSON log plus a human-readable Markdown log; the process exits
-non-zero on ANY failure so this can be pasted into CI verbatim (workflow
-change still requires owner approval - NOT applied here).
+non-zero on ANY failure. CI wiring itself was separately approved and applied
+in C5; this runner remains pure offline and never edits the workflow.
 
 Usage:
   python scripts/run_stress_validation.py --concurrency-runs 100 \

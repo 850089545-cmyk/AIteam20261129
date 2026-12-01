@@ -191,3 +191,7 @@
 6. C1–C4 补正、P1–P7 与正式 C1–C5 的逐项证据是否齐备。
 
 **明确声明**：在 Muse 第三轮独立审核结论产生前，**不宣告 C1–C5 全部验收通过**；不合并 PR #6、不部署、不切换生产配置、不恢复自动化、不执行真实业务任务。等待 Muse 审核及 GPT 最终上线裁决。
+
+---
+
+> **状态补记（2026-12-01，GPT 上线前最终整改指令；本文件为历史快照，正文与数字不回溯改写）**：C3 最大租期已按 Muse 第三轮 §4 建议收紧为 **14400**（保留 600 / 12，并补边界与并发实测）；C4 已获授权在**测试分支**把 `automation/CONFIG.md` 更新至 v2.3（`main` 生产配置未改、v2.3 未部署，**C4 未最终通过**）；C5 CI 接线已完成；C6 两份历史结果文件已保留原文并补真实来源/状态标记。当前口径以 `automation/CONFIG.md`、`automation/C4_CONFIG_CONSISTENCY_CHECK.md` 与 `automation/FINAL_REMEDIATION_REPORT_C3_C4_C6.md` 为准；Muse 原文见 `AUDIT_ROUND1_MUSE.md` / `AUDIT_ROUND2_MUSE.md` / `AUDIT_ROUND3_MUSE.md`（提交 `d1cfbbe2`）。

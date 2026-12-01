@@ -20,10 +20,10 @@ sys.path.insert(0, str(HERE))
 MODULES = (
     "ai_team_poll_test",           # 45 - producer / CAS / concurrency / failure
     "ai_team_recovery_test",       # 24 - lease, recovery candidates, idempotency
-    "pr6_offline_audit_test",      # 16 - shipped contract + local git replay
+    "pr6_offline_audit_test",      # 19 - shipped contract, git replay, C6 provenance
     "ai_team_remediation_test",    # 18 - isolation, heartbeat, recovery replay
-    "ai_team_round3_test",         # 33 - original-snapshot CAS + round-3 fixes
-    "ai_team_acceptance_test",     # 17 - official C1-C5 contracts + reverse control
+    "ai_team_round3_test",         # 44 - original-snapshot CAS + C3 14400 boundary races
+    "ai_team_acceptance_test",     # 20 - official C1-C5 / C4 v2.3 contracts + reverse control
 )
 
 # Module counts are NEVER hardcoded in the runner: suite.countTestCases() is
@@ -35,6 +35,9 @@ CONCURRENCY_TESTS = (
     "ai_team_remediation_test.IsolatedRuntimeReplay.test_concurrent_claims_have_exactly_one_winner",
     "ai_team_round3_test.OriginalSnapshotCAS",
     "ai_team_acceptance_test.OfficialC3Lease.test_simultaneous_starters_are_resolved_by_original_snapshot_cas",
+    # C3 final remediation: real thread races at the 14400s lease boundary.
+    "ai_team_round3_test.C3LeaseBoundaryConcurrency.test_two_takers_at_boundary_resolve_to_exactly_one_winner",
+    "ai_team_round3_test.C3LeaseBoundaryConcurrency.test_timed_out_worker_and_taker_racing_at_boundary_never_coexist",
 )
 
 

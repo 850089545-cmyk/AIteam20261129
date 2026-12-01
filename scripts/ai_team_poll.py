@@ -84,9 +84,16 @@ HEARTBEAT_INTERVAL_SECONDS = 600
 # its claim instead of living forever behind a perpetually renewed lease.
 MAX_LEASE_RENEWALS = 12
 # Absolute wall-clock ceiling for one attempt, measured from started_at.
-# 2h initial lease + 12 x 600s renewals = 4h of legitimate work; the extra
-# hour is slack so a slow-but-healthy worker is never killed at the boundary.
-MAX_TASK_RUNTIME_SECONDS = 18000
+# GPT accepted Muse round-3 recommendation (AUDIT_ROUND3_MUSE.md section 4):
+# the ceiling MUST equal the earliest moment another worker may take the lease
+# over, i.e. the last legal renewal plus one full TTL:
+#   14400 = CLAIM_TTL_SECONDS + MAX_LEASE_RENEWALS * HEARTBEAT_INTERVAL_SECONDS
+#         = 7200             + 12 * 600
+# With the old 18000 there was a [14400, 18000+] overlap window: a stuck worker
+# that never heartbeats would not self-exit, yet its lease could be taken over.
+# 14400 closes that window. A cooperative worker still exits at ~7800s (12
+# renewals exhausted), so NEVER describe this as "a task may run for 4 hours".
+MAX_TASK_RUNTIME_SECONDS = 14400
 # Timeout exits are terminal; they must never be silently retried.
 TIMEOUT_REASON = "lease_timeout_exit"
 
@@ -995,7 +1002,12 @@ def heartbeat_claim(
     early, exceeds MAX_LEASE_RENEWALS, or passes MAX_TASK_RUNTIME_SECONDS is
     refused (None) instead of extending the lease. The caller MUST treat a
     ``timeout_exit`` policy decision as a terminal failure, never as a fresh
-    attempt. Legacy callers may pass enforce_policy=False for raw renewal.
+    attempt.
+    ``enforce_policy=False`` exists ONLY for offline legacy replay fixtures.
+    A production caller MUST NOT pass it: doing so bypasses the heartbeat
+    interval, the renewal cap and the 14400s timeout, recreating an unbounded
+    lease. No caller in this repository passes False (verified by contract
+    test ``test_no_production_caller_disables_lease_policy``).
     """
     claims = active_claims(queue)
     idx = find_claim_index(claims, path, blob_sha)
@@ -1069,7 +1081,7 @@ def cleanup_own_claim(
 def gate_decision(
     candidate: dict, text: str, root: Path, processed: dict | None = None
 ) -> str:
-    """v2.3 §4.1 idempotency gates, CORRECTED ORDER.
+    """v2.3 §3 / §3.1 idempotency gates, CORRECTED ORDER.
 
     v2.2 evaluated content_changed (#4) before resume_in_progress (#5). A
     crash after the status write always changes the file sha, so gate #4 won

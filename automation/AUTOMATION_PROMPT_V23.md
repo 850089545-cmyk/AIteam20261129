@@ -88,10 +88,12 @@ v2.2 把「内容变更判定」(#4) 放在「进行中恢复判定」(#5) 之�
 |---|---|---|
 | `HEARTBEAT_INTERVAL_SECONDS` | **600**（10 分钟） | 长任务每 10 分钟调用一次 `heartbeat_claim(queue, path, blob_sha, worker, run_id, at)`；**早于间隔到达的心跳直接拒绝**，不写队列、不消耗续租配额，防止热循环无限推迟超时。 |
 | `MAX_LEASE_RENEWALS` | **12** | 单次执行尝试的 `renew_count` 硬上限；达到上限即 `lease_policy_decision()` 返回 `timeout_exit`，**绝不无限续租**把任务永久挂住。 |
-| `MAX_TASK_RUNTIME_SECONDS` | **18000**（5 小时，自 `started_at` 起算） | 绝对墙钟上限；超时即 `timeout_exit`。 |
+| `MAX_TASK_RUNTIME_SECONDS` | **14400**（4 小时，自 `started_at` 起算） | 绝对墙钟上限；**等于最后一次合法续租（7200s）+ 单个 TTL（7200s）**，即他人可接管该租约的最早时刻；超时即 `timeout_exit`。 |
 | `TIMEOUT_REASON` | `lease_timeout_exit` | 超时退出是**终态失败**，不新建尝试、不重试（I9）；走 §8 失败分支写 `失败（lease_timeout_exit）`、清 claim。 |
 
-> 与正式 C3 建议值的关系：C3 原文给出的是**建议**（TTL/4 = 30 分钟、`renew_count` 上限 6 次）。本实现取 600s（比 30 分钟更保守）、12 次、18000s，均为**写死的有限上限**，且 12 × 600s = 2h < 18000s，不构成无限续租；若独立审核要求严格采用建议值，须由 GPT 裁决后统一调整常量、文档与测试，不得只改其中一处。
+> **C3 最终整改（GPT 上线前指令，依据 `AUDIT_ROUND3_MUSE.md` §4）**：Muse 第三轮独立计算指出，原上限是按建议值（间隔 1800s / 续租 6 次）推导出来的，与已实现的 600s / 12 次不成一个梯子，会留下「租约已可被接管、卡住的 worker 却不会自行退出」的重叠窗口。GPT 已原则上接受 Muse 建议：**保留 600s 间隔与 12 次续租上限，把绝对上限收紧为 14400**（`CLAIM_TTL_SECONDS + MAX_LEASE_RENEWALS × HEARTBEAT_INTERVAL_SECONDS = 7200 + 12 × 600`）。改后自限退出永远不晚于他人可接管的时刻，重叠窗口消失。**合作型 worker 仍在第 13 次心跳（约 7800s）因续租耗尽退出，绝不可据此声称「任务最长可跑 4 小时 / 5 小时」。**
+>
+> 数值一致性由 `scripts/ai_team_round3_test.py::C3LeaseBoundaryConcurrency` 与 `scripts/ai_team_acceptance_test.py::OfficialC3Lease` 双向锁定；并且**不是只改常量**：新增测试实际调用唯一实现，验证① 12 次续租耗尽后第 13 次心跳为 `timeout_exit` 且零写入；② 14400 / 14401 边界上超时优先于 stale、心跳被拒；③ 活租约绝不接管、恰好到期边界可接管且获得全新 `run_id`；④ 两位接管者在同一边界时刻基于原始快照 sha CAS 只有一个赢家，超时 worker 与接管者并发时不会同时存在两个活尝试；⑤ 结果幂等不因接管产生第二个结果文件；⑥ 边界时刻 WORKER_ID 重叠预检仍零写入拦截第二个活实例。
 
 ### 4.2 唯一 `run_id` 语义（正式验收条件 C3 第 2 项，选择方案 b）
 

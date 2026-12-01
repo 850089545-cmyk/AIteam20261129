@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PR #6 offline audit - v2.3 remediation edition (16 cases).
+"""PR #6 offline audit - v2.3 / C6-closed edition.
 
 Pure offline: no network, no GitHub API, no task execution, no paid API,
 no automation changes, no Secrets, no writes to main. The only external
@@ -16,6 +16,7 @@ Run: python scripts/pr6_offline_audit_test.py
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -78,9 +79,13 @@ class ShippedContract(unittest.TestCase):
         self.assertLess(text.index("resume_in_progress"), text.index("content_changed"))
         self.assertNotIn("生产者下一轮用新 sha 重新入队", text)
 
-    def test_config_records_deployed_v2_and_pending_switch(self):
+    def test_config_is_v23_on_test_branch_and_deployment_still_pending(self):
         config = repo_text("automation/CONFIG.md")
-        self.assertIn("当前执行 v2，v2.2 未部署", config)
+        for token in ("v2.3", "未部署", "PAUSED", "main", "f119c49", "14400"):
+            self.assertIn(token, config, f"CONFIG.md missing {token!r}")
+        self.assertNotIn("当前执行 v2，v2.2 未部署", config)
+        self.assertNotIn("当前执行 v2.3", config)
+        self.assertNotIn("18000", config)
 
     def test_c5_workflow_static_safety_contract_still_holds(self):
         wf = repo_text(".github/workflows/ai-team-poll.yml")
@@ -121,12 +126,80 @@ class ShippedContract(unittest.TestCase):
             self.assertIn(rel, report)
             self.assertFalse((REPO_ROOT / rel).exists())
 
-    def test_PENDING_legacy_results_still_lack_markers(self):
-        """Two historical result files predate the task=/blob_sha= contract."""
-        legacy = [p for p in sorted((REPO_ROOT / "results").glob("*.md"))
-                  if "task=" not in p.read_text(encoding="utf-8")
-                  or "blob_sha=" not in p.read_text(encoding="utf-8")]
-        self.assertTrue(legacy, "expected historical results without markers")
+    # --- C6 (GPT pre-launch directive item 3, Muse round-3 gate condition 2)
+    # The two historical results were preserved byte-for-byte as a PREFIX and
+    # only an explicitly delimited provenance/status block was appended.
+    def _c6_ledger(self):
+        return json.loads(repo_text("automation/state/c6-legacy-results.json"))
+
+    def test_c6_original_result_bytes_are_preserved_verbatim(self):
+        ledger = self._c6_ledger()
+        decision = ledger["decision"]
+        self.assertTrue(decision["originals_preserved"])
+        self.assertFalse(decision["fabricated_acceptance_results"])
+        self.assertFalse(decision["result_files_overwritten_or_deleted"])
+        self.assertEqual(len(ledger["files"]), 2)
+        for entry in ledger["files"]:
+            raw = (REPO_ROOT / entry["path"]).read_bytes()
+            original = entry["verbatim_original"].encode("utf-8")
+            self.assertTrue(raw.startswith(original),
+                            "the 2026-11-30 original must be an untouched prefix")
+            self.assertEqual(len(original), entry["original_bytes"])
+            digest = hashlib.sha1(b"blob " + str(len(original)).encode()
+                                 + b"\x00" + original).hexdigest()
+            self.assertEqual(digest, entry["original_git_blob_sha"])
+            self.assertEqual(hashlib.sha256(original).hexdigest(),
+                             entry["original_sha256"])
+            self.assertEqual(raw[len(original):].decode("utf-8"),
+                             entry["appended_block"])
+            self.assertEqual(len(list((REPO_ROOT / "results").glob("*.md"))), 4,
+                             "C6 must NOT create any second result file")
+
+    def test_c6_markers_come_from_true_sources_and_match_the_ledger(self):
+        processed = json.loads(repo_text("automation/state/processed.json"))
+        pairs = {(item["path"], item["blob_sha"]) for item in processed["items"]}
+        for entry in self._c6_ledger()["files"]:
+            text = (REPO_ROOT / entry["path"]).read_text(encoding="utf-8")
+            self.assertIn(f"task={entry['task']}\n", text)
+            self.assertIn(f"blob_sha={entry['blob_sha']}\n", text)
+            # Both values already existed in the ORIGINAL prose - not invented.
+            self.assertIn(entry["task"], entry["verbatim_original"])
+            self.assertIn(entry["blob_sha"], entry["verbatim_original"])
+            # ... and are independently corroborated by the shipped ledger.
+            self.assertIn((entry["task"], entry["blob_sha"]), pairs)
+            self.assertTrue(poll.ledger_blocks(processed, entry["task"],
+                                              entry["blob_sha"]))
+            self.assertIn(entry["generated_at"], entry["verbatim_original"])
+
+    def test_c6_status_markers_explicitly_refuse_fabricated_acceptance(self):
+        for entry in self._c6_ledger()["files"]:
+            block = entry["appended_block"]
+            for token in ("C6 补记", "非原始正文", "逐字节未改",
+                          "status=historical_selftest_artifact",
+                          "acceptance_result=not_asserted",
+                          "not_a_formal_acceptance_record=true",
+                          "marker_policy=append_only_provenance_not_a_new_result",
+                          "marker_added_at=", "source=", "sha_source=",
+                          "ledger_corroboration=",
+                          "provenance_archive=automation/C6_LEGACY_RESULTS_PROVENANCE.md"):
+                self.assertIn(token, block, f"C6 block missing {token!r}")
+            for banned in ("验收通过", "status=passed",
+                           "acceptance_result=passed", "正式验收结果"):
+                self.assertNotIn(banned, block,
+                                 "C6 must never fabricate a historical verdict")
+        provenance = repo_text("automation/C6_LEGACY_RESULTS_PROVENANCE.md")
+        for token in ("保留原始内容", "补充真实来源", "不得伪造历史验收结果",
+                      "not_asserted", "08dd96b1", "57ad6474", "逐字副本"):
+            self.assertIn(token, provenance)
+        self.assertNotIn("验收通过", provenance)
+
+    def test_c6_find_prior_result_now_locates_both_legacy_results(self):
+        for entry in self._c6_ledger()["files"]:
+            self.assertEqual(
+                poll.find_prior_result(REPO_ROOT, entry["task"],
+                                       entry["blob_sha"]),
+                entry["path"],
+                "markers must make the historical result discoverable")
 
 
 # ---------------------------------------------------------------------------

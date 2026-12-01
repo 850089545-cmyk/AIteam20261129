@@ -77,3 +77,7 @@
 4. Muse 自动审核**未实现**（另行立项）；Muse 第三轮审核结论尚未产生。
 5. ~~Muse 两轮审核原文不可得；P1–P7 / C1–C5 均为推定映射，待补正~~ **已更正**：`f85f3be` 已归档 Muse 原文与正式 C1–C5，本表已按原文重写；仍待 C5 授权与 Muse 第三轮独立审核结论。
 6. 两份历史结果文件缺 `task=`/`blob_sha=` 标记，补写需授权；本轮未覆盖任何历史结果文件。
+
+---
+
+> **状态补记（2026-12-01，GPT 上线前最终整改指令；本文件为历史快照，正文与数字不回溯改写）**：C3 最大租期已按 Muse 第三轮 §4 建议收紧为 **14400**（保留 600 / 12，并补边界与并发实测）；C4 已获授权在**测试分支**把 `automation/CONFIG.md` 更新至 v2.3（`main` 生产配置未改、v2.3 未部署，**C4 未最终通过**）；C5 CI 接线已完成；C6 两份历史结果文件已保留原文并补真实来源/状态标记。当前口径以 `automation/CONFIG.md`、`automation/C4_CONFIG_CONSISTENCY_CHECK.md` 与 `automation/FINAL_REMEDIATION_REPORT_C3_C4_C6.md` 为准；Muse 原文见 `AUDIT_ROUND1_MUSE.md` / `AUDIT_ROUND2_MUSE.md` / `AUDIT_ROUND3_MUSE.md`（提交 `d1cfbbe2`）。

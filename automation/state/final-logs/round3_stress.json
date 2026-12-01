@@ -1,0 +1,1141 @@
+{
+  "summary": {
+    "started_at_utc": "2026-12-01T13:11:39Z",
+    "finished_at_utc": "2026-12-01T13:13:46Z",
+    "python": "3.13.14",
+    "platform": "Windows-11-10.0.26100-SP0",
+    "elapsed_seconds": 127.843,
+    "concurrency_runs": 100,
+    "concurrency_cases_per_run": 23,
+    "concurrency_total_cases": 2300,
+    "concurrency_failed_runs": 0,
+    "regression_runs": 10,
+    "regression_cases_per_run": 170,
+    "regression_total_cases": 1700,
+    "regression_failed_runs": 0,
+    "zero_failures": true,
+    "suites": [
+      "ai_team_poll_test",
+      "ai_team_recovery_test",
+      "pr6_offline_audit_test",
+      "ai_team_remediation_test",
+      "ai_team_round3_test",
+      "ai_team_acceptance_test"
+    ],
+    "concurrency_suites": [
+      "ai_team_poll_test.ProducerConsumerConcurrency",
+      "ai_team_recovery_test.ConcurrentConflict",
+      "pr6_offline_audit_test.IsolatedConcurrency",
+      "ai_team_remediation_test.IsolatedRuntimeReplay.test_concurrent_claims_have_exactly_one_winner",
+      "ai_team_round3_test.OriginalSnapshotCAS",
+      "ai_team_acceptance_test.OfficialC3Lease.test_simultaneous_starters_are_resolved_by_original_snapshot_cas",
+      "ai_team_round3_test.C3LeaseBoundaryConcurrency.test_two_takers_at_boundary_resolve_to_exactly_one_winner",
+      "ai_team_round3_test.C3LeaseBoundaryConcurrency.test_timed_out_worker_and_taker_racing_at_boundary_never_coexist"
+    ],
+    "log_sha256": "e3d224f8cace994245d2470835556c03e4c90f6f006a75e445b9ed452d5d6567"
+  },
+  "concurrency": [
+    {
+      "run": 1,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3516,
+      "ok": true
+    },
+    {
+      "run": 2,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3434,
+      "ok": true
+    },
+    {
+      "run": 3,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3307,
+      "ok": true
+    },
+    {
+      "run": 4,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3232,
+      "ok": true
+    },
+    {
+      "run": 5,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4463,
+      "ok": true
+    },
+    {
+      "run": 6,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4811,
+      "ok": true
+    },
+    {
+      "run": 7,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4956,
+      "ok": true
+    },
+    {
+      "run": 8,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4925,
+      "ok": true
+    },
+    {
+      "run": 9,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4046,
+      "ok": true
+    },
+    {
+      "run": 10,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.389,
+      "ok": true
+    },
+    {
+      "run": 11,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.5592,
+      "ok": true
+    },
+    {
+      "run": 12,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2802,
+      "ok": true
+    },
+    {
+      "run": 13,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3018,
+      "ok": true
+    },
+    {
+      "run": 14,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3076,
+      "ok": true
+    },
+    {
+      "run": 15,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2682,
+      "ok": true
+    },
+    {
+      "run": 16,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2772,
+      "ok": true
+    },
+    {
+      "run": 17,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2682,
+      "ok": true
+    },
+    {
+      "run": 18,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2638,
+      "ok": true
+    },
+    {
+      "run": 19,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2861,
+      "ok": true
+    },
+    {
+      "run": 20,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2692,
+      "ok": true
+    },
+    {
+      "run": 21,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2692,
+      "ok": true
+    },
+    {
+      "run": 22,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2662,
+      "ok": true
+    },
+    {
+      "run": 23,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2719,
+      "ok": true
+    },
+    {
+      "run": 24,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2705,
+      "ok": true
+    },
+    {
+      "run": 25,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3054,
+      "ok": true
+    },
+    {
+      "run": 26,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2693,
+      "ok": true
+    },
+    {
+      "run": 27,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2722,
+      "ok": true
+    },
+    {
+      "run": 28,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2766,
+      "ok": true
+    },
+    {
+      "run": 29,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2756,
+      "ok": true
+    },
+    {
+      "run": 30,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2768,
+      "ok": true
+    },
+    {
+      "run": 31,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2724,
+      "ok": true
+    },
+    {
+      "run": 32,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2759,
+      "ok": true
+    },
+    {
+      "run": 33,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2658,
+      "ok": true
+    },
+    {
+      "run": 34,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2673,
+      "ok": true
+    },
+    {
+      "run": 35,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2685,
+      "ok": true
+    },
+    {
+      "run": 36,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2749,
+      "ok": true
+    },
+    {
+      "run": 37,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2731,
+      "ok": true
+    },
+    {
+      "run": 38,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2676,
+      "ok": true
+    },
+    {
+      "run": 39,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2713,
+      "ok": true
+    },
+    {
+      "run": 40,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2681,
+      "ok": true
+    },
+    {
+      "run": 41,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3081,
+      "ok": true
+    },
+    {
+      "run": 42,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2692,
+      "ok": true
+    },
+    {
+      "run": 43,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2721,
+      "ok": true
+    },
+    {
+      "run": 44,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2693,
+      "ok": true
+    },
+    {
+      "run": 45,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2725,
+      "ok": true
+    },
+    {
+      "run": 46,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2627,
+      "ok": true
+    },
+    {
+      "run": 47,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2693,
+      "ok": true
+    },
+    {
+      "run": 48,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2657,
+      "ok": true
+    },
+    {
+      "run": 49,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2701,
+      "ok": true
+    },
+    {
+      "run": 50,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2899,
+      "ok": true
+    },
+    {
+      "run": 51,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3877,
+      "ok": true
+    },
+    {
+      "run": 52,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4631,
+      "ok": true
+    },
+    {
+      "run": 53,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3891,
+      "ok": true
+    },
+    {
+      "run": 54,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4165,
+      "ok": true
+    },
+    {
+      "run": 55,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.4236,
+      "ok": true
+    },
+    {
+      "run": 56,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2652,
+      "ok": true
+    },
+    {
+      "run": 57,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2687,
+      "ok": true
+    },
+    {
+      "run": 58,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.268,
+      "ok": true
+    },
+    {
+      "run": 59,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2706,
+      "ok": true
+    },
+    {
+      "run": 60,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2704,
+      "ok": true
+    },
+    {
+      "run": 61,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2724,
+      "ok": true
+    },
+    {
+      "run": 62,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2761,
+      "ok": true
+    },
+    {
+      "run": 63,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2936,
+      "ok": true
+    },
+    {
+      "run": 64,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2642,
+      "ok": true
+    },
+    {
+      "run": 65,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3101,
+      "ok": true
+    },
+    {
+      "run": 66,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2896,
+      "ok": true
+    },
+    {
+      "run": 67,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2637,
+      "ok": true
+    },
+    {
+      "run": 68,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.27,
+      "ok": true
+    },
+    {
+      "run": 69,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2803,
+      "ok": true
+    },
+    {
+      "run": 70,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2703,
+      "ok": true
+    },
+    {
+      "run": 71,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2614,
+      "ok": true
+    },
+    {
+      "run": 72,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2705,
+      "ok": true
+    },
+    {
+      "run": 73,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2957,
+      "ok": true
+    },
+    {
+      "run": 74,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.327,
+      "ok": true
+    },
+    {
+      "run": 75,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2545,
+      "ok": true
+    },
+    {
+      "run": 76,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2569,
+      "ok": true
+    },
+    {
+      "run": 77,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2552,
+      "ok": true
+    },
+    {
+      "run": 78,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2535,
+      "ok": true
+    },
+    {
+      "run": 79,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2554,
+      "ok": true
+    },
+    {
+      "run": 80,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.255,
+      "ok": true
+    },
+    {
+      "run": 81,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2593,
+      "ok": true
+    },
+    {
+      "run": 82,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2564,
+      "ok": true
+    },
+    {
+      "run": 83,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.302,
+      "ok": true
+    },
+    {
+      "run": 84,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2642,
+      "ok": true
+    },
+    {
+      "run": 85,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3746,
+      "ok": true
+    },
+    {
+      "run": 86,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3198,
+      "ok": true
+    },
+    {
+      "run": 87,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2605,
+      "ok": true
+    },
+    {
+      "run": 88,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.253,
+      "ok": true
+    },
+    {
+      "run": 89,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3261,
+      "ok": true
+    },
+    {
+      "run": 90,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2614,
+      "ok": true
+    },
+    {
+      "run": 91,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3418,
+      "ok": true
+    },
+    {
+      "run": 92,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3039,
+      "ok": true
+    },
+    {
+      "run": 93,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2662,
+      "ok": true
+    },
+    {
+      "run": 94,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2627,
+      "ok": true
+    },
+    {
+      "run": 95,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.3357,
+      "ok": true
+    },
+    {
+      "run": 96,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2611,
+      "ok": true
+    },
+    {
+      "run": 97,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.262,
+      "ok": true
+    },
+    {
+      "run": 98,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2581,
+      "ok": true
+    },
+    {
+      "run": 99,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2682,
+      "ok": true
+    },
+    {
+      "run": 100,
+      "suite": "concurrency",
+      "cases": 23,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 0.2693,
+      "ok": true
+    }
+  ],
+  "regression": [
+    {
+      "run": 1,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.8789,
+      "ok": true
+    },
+    {
+      "run": 2,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.746,
+      "ok": true
+    },
+    {
+      "run": 3,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.6507,
+      "ok": true
+    },
+    {
+      "run": 4,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.5574,
+      "ok": true
+    },
+    {
+      "run": 5,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.8763,
+      "ok": true
+    },
+    {
+      "run": 6,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.8385,
+      "ok": true
+    },
+    {
+      "run": 7,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.5437,
+      "ok": true
+    },
+    {
+      "run": 8,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.6228,
+      "ok": true
+    },
+    {
+      "run": 9,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.9075,
+      "ok": true
+    },
+    {
+      "run": 10,
+      "suite": "regression",
+      "cases": 170,
+      "failures": 0,
+      "errors": 0,
+      "assertion_failures": 0,
+      "seconds": 9.6979,
+      "ok": true
+    }
+  ]
+}

@@ -550,17 +550,22 @@ class StandaloneV23Documents(unittest.TestCase):
         self.assertLess(text.index("resume_in_progress"), text.index("content_changed"))
         self.assertGreater(len(text), 8000, "a standalone prompt cannot be a delta")
 
-    def test_config_draft_is_separate_from_production_config(self):
+    def test_config_is_v23_on_test_branch_and_draft_is_historical(self):
         draft = (ROOT / "automation" / "CONFIG_V23_DRAFT.md").read_text(
             encoding="utf-8")
         for token in ("草案", "未部署", "不切换生产", "AUTOMATION_PROMPT_V23_FULL.md",
                       "HEARTBEAT_INTERVAL_SECONDS", "recovered_after_failed",
                       "原始快照", "run_id"):
             self.assertIn(token, draft, f"config draft missing {token!r}")
-        production = (ROOT / "automation" / "CONFIG.md").read_text(encoding="utf-8")
-        self.assertIn("当前执行 v2，v2.2 未部署", production,
-                      "production CONFIG must remain UNCHANGED")
-        self.assertNotIn("当前执行 v2.3", production)
+        config = (ROOT / "automation" / "CONFIG.md").read_text(encoding="utf-8")
+        # C4 was authorised on the TEST BRANCH only; main has no CONFIG.md at
+        # all and the deployed automation is still PAUSED / v2.
+        for token in ("v2.3", "未部署", "PAUSED", "main", "14400",
+                      "AUTOMATION_PROMPT_V23_FULL.md"):
+            self.assertIn(token, config, f"CONFIG.md missing {token!r}")
+        self.assertNotIn("当前执行 v2，v2.2 未部署", config)
+        self.assertNotIn("当前执行 v2.3", config)
+        self.assertNotIn("18000", config)
 
     def test_c5_wiring_is_limited_to_the_verify_step(self):
         wf = (ROOT / ".github" / "workflows" / "ai-team-poll.yml").read_text(
@@ -607,6 +612,240 @@ class ArchiveAndEvidenceMap(unittest.TestCase):
         for token in ("未合并", "未部署", "PAUSED", "零失败", "100", "10",
                       "提交 SHA", "未验证"):
             self.assertIn(token, text)
+
+
+# ---------------------------------------------------------------------------
+# 6. C3 FINAL REMEDIATION (GPT pre-launch directive, Muse round-3 section 4)
+#    Changing 18000 -> 14400 is NOT sufficient evidence on its own. These cases
+#    exercise the single implementation at the boundary moments: renewal
+#    exhaustion, timeout exit, lease takeover and concurrent handover.
+# ---------------------------------------------------------------------------
+class C3LeaseBoundaryConcurrency(unittest.TestCase):
+    """Prove the closed ladder 7200 + 12*600 = 14400 under real concurrency."""
+
+    T0 = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+    def _expired_foreign(self, version=7):
+        old = {"path": PATH, "blob_sha": SHA, "worker": OTHER,
+               "claimed_at": iso(self.T0), "started_at": iso(self.T0),
+               "last_heartbeat_at": iso(self.T0), "run_id": "run-old",
+               "renew_count": 0}
+        return queue(claims=[old], version=version)
+
+    def test_14400_ladder_is_closed_and_no_overlap_window_remains(self):
+        self.assertEqual(poll.CLAIM_TTL_SECONDS, 7200)
+        self.assertEqual(poll.HEARTBEAT_INTERVAL_SECONDS, 600)
+        self.assertEqual(poll.MAX_LEASE_RENEWALS, 12)
+        self.assertEqual(poll.MAX_TASK_RUNTIME_SECONDS, 14400)
+        earliest_takeover = (poll.CLAIM_TTL_SECONDS +
+                             poll.MAX_LEASE_RENEWALS * poll.HEARTBEAT_INTERVAL_SECONDS)
+        self.assertEqual(earliest_takeover, poll.MAX_TASK_RUNTIME_SECONDS,
+                         "self-exit ceiling must equal earliest takeover moment")
+        self.assertLess(poll.MAX_LEASE_RENEWALS * poll.HEARTBEAT_INTERVAL_SECONDS,
+                        poll.MAX_TASK_RUNTIME_SECONDS,
+                        "a cooperative worker still exits at ~7800s, not 4h")
+        self.assertNotEqual(poll.MAX_TASK_RUNTIME_SECONDS, 18000,
+                             "the old 18000 window [14400, 18000+] must be gone")
+
+    def test_renewal_exhaustion_exits_at_the_thirteenth_heartbeat(self):
+        claimed = poll.claim_task_with_identity(queue(), PATH, SHA, WORKER,
+                                                 at=iso(self.T0))
+        run_id = claimed["claims"][0]["run_id"]
+        current = claimed
+        for i in range(poll.MAX_LEASE_RENEWALS):
+            at = iso(self.T0 + timedelta(seconds=600 * (i + 1)))
+            nxt = poll.heartbeat_claim(current, PATH, SHA, WORKER, run_id, at=at)
+            self.assertIsNotNone(nxt, f"renewal {i + 1} must succeed")
+            current = nxt
+        self.assertEqual(current["claims"][0]["renew_count"], 12)
+        last_expiry = current["claims"][0]["lease_expires_at"]
+        at13 = iso(self.T0 + timedelta(seconds=600 * 13))
+        self.assertTrue(poll.renewal_budget_exhausted(current["claims"][0]))
+        self.assertEqual(poll.lease_policy_decision(
+            current["claims"][0], WORKER, run_id, at13), "timeout_exit")
+        self.assertIsNone(poll.heartbeat_claim(
+            current, PATH, SHA, WORKER, run_id, at=at13))
+        # A refused heartbeat is read-only: no version bump, no new expiry.
+        self.assertEqual(current["version"], claimed["version"] + 12)
+        self.assertEqual(current["claims"][0]["lease_expires_at"], last_expiry)
+
+    def test_timeout_exit_at_the_14400_boundary_and_priority_over_stale(self):
+        claimed = poll.claim_task_with_identity(queue(), PATH, SHA, WORKER,
+                                                 at=iso(self.T0))
+        entry = claimed["claims"][0]
+        run_id = entry["run_id"]
+        exact = iso(self.T0 + timedelta(seconds=poll.MAX_TASK_RUNTIME_SECONDS))
+        plus1 = iso(self.T0 + timedelta(seconds=poll.MAX_TASK_RUNTIME_SECONDS + 1))
+        self.assertFalse(poll.runtime_exceeded(entry, exact),
+                          "runtime_exceeded is strict '>' at exactly 14400")
+        self.assertTrue(poll.runtime_exceeded(entry, plus1))
+        # At exactly 14400 no renewal happened: the lease is stale, so a
+        # takeover is legitimate and the old worker must NOT renew.
+        self.assertEqual(poll.lease_policy_decision(entry, WORKER, run_id, exact),
+                         "stale")
+        self.assertIsNone(poll.heartbeat_claim(
+            claimed, PATH, SHA, WORKER, run_id, at=exact))
+        # One second later timeout takes priority over staleness (the whole
+        # point of the ordering fix): no silent takeover by the same worker.
+        self.assertEqual(poll.lease_policy_decision(entry, WORKER, run_id, plus1),
+                         "timeout_exit")
+        self.assertIsNone(poll.heartbeat_claim(
+            claimed, PATH, SHA, WORKER, run_id, at=plus1))
+
+    def test_live_foreign_lease_is_never_taken_over(self):
+        q = self._expired_foreign()
+        live_at = self.T0 + timedelta(seconds=7199)
+        self.assertIsNone(poll.takeover_claim_with_identity(
+            q, PATH, SHA, WORKER, at=iso(live_at), now=live_at))
+        self.assertEqual(q["version"], 7, "refused takeover must not write")
+
+    def test_takeover_at_exact_expiry_boundary_gets_fresh_attempt(self):
+        q = self._expired_foreign()
+        before = self.T0 + timedelta(seconds=7199)
+        self.assertIsNone(poll.takeover_claim_with_identity(
+            q, PATH, SHA, WORKER, at=iso(before), now=before))
+        expiry = self.T0 + timedelta(seconds=poll.CLAIM_TTL_SECONDS)
+        taken = poll.takeover_claim_with_identity(
+            q, PATH, SHA, WORKER, at=iso(expiry), now=expiry)
+        self.assertIsNotNone(taken, "age == TTL is stale and may be taken over")
+        entry = taken["claims"][0]
+        self.assertNotEqual(entry["run_id"], "run-old")
+        self.assertEqual(entry["worker"], WORKER)
+        self.assertEqual(entry["taken_over_from"], OTHER)
+        self.assertEqual(entry["renew_count"], 0)
+        self.assertEqual(entry["max_runtime_seconds"], 14400)
+        self.assertEqual(entry["max_renewals"], 12)
+        self.assertEqual(entry["heartbeat_interval_seconds"], 600)
+        self.assertEqual(taken["version"], q["version"] + 1)
+
+    def test_two_takers_at_boundary_resolve_to_exactly_one_winner(self):
+        start = self._expired_foreign()
+        store = SnapshotStore(start)
+        original_sha = store.sha
+        boundary_dt = self.T0 + timedelta(seconds=14400)
+        boundary = iso(boundary_dt)
+
+        def action(worker, snapshot, s):
+            taken = poll.takeover_claim_with_identity(
+                snapshot.value, PATH, SHA, worker, at=boundary, now=boundary_dt)
+            if taken is None:
+                raise StaleSnapshot("lease not stale at boundary")
+            s.cas_write(snapshot, taken, kind=f"takeover:{worker}")
+
+        outcomes, snaps = two_phase_race(store, ("w-new-1", "w-new-2"), action)
+        assert_single_winner(self, store, outcomes, snaps, original_sha)
+        self.assertEqual(len(store.value["claims"]), 1)
+        winner = store.value["claims"][0]
+        self.assertNotEqual(winner["run_id"], "run-old")
+        self.assertEqual(winner["max_runtime_seconds"], 14400)
+        self.assertEqual(store.value["version"], start["version"] + 1)
+
+    def test_timed_out_worker_and_taker_racing_at_boundary_never_coexist(self):
+        start = self._expired_foreign()
+        race_dt = self.T0 + timedelta(seconds=14401)
+        race_at = iso(race_dt)
+
+        # The old worker's own heartbeat is refused as a terminal timeout_exit.
+        old_entry = start["claims"][0]
+        self.assertEqual(poll.lease_policy_decision(
+            old_entry, OTHER, "run-old", race_at), "timeout_exit")
+        self.assertIsNone(poll.heartbeat_claim(
+            start, PATH, SHA, OTHER, "run-old", at=race_at))
+
+        store = SnapshotStore(start)
+        original_sha = store.sha
+
+        def action(worker, snapshot, s):
+            if worker == "w-old":
+                renewed = poll.heartbeat_claim(
+                    snapshot.value, PATH, SHA, OTHER, "run-old", at=race_at)
+                if renewed is None:
+                    # timeout_exit: the old attempt self-terminates with ZERO
+                    # writes, so it never even presents a sha to the store.
+                    raise StaleSnapshot("timeout_exit, no write")
+                s.cas_write(snapshot, renewed, kind="old-heartbeat")
+            else:
+                taken = poll.takeover_claim_with_identity(
+                    snapshot.value, PATH, SHA, WORKER, at=race_at, now=race_dt)
+                if taken is None:
+                    raise StaleSnapshot("not stale")
+                s.cas_write(snapshot, taken, kind="new-takeover")
+
+        outcomes, snaps = two_phase_race(store, ("w-old", "w-new"), action)
+        # One abandonment + one successful CAS write; no 409 is expected here
+        # because the timed-out worker never attempted a write at all.
+        self.assertEqual(outcomes.count("conflict"), 1)
+        self.assertEqual(outcomes.count("ok"), 1)
+        self.assertEqual(len(store.writes), 1)
+        self.assertEqual(store.writes[0]["kind"], "new-takeover")
+        self.assertEqual(store.writes[0]["presented_sha"], original_sha)
+        self.assertEqual({s.sha for s in snaps.values()}, {original_sha})
+        self.assertEqual(len(store.conflicts), 0)
+        self.assertEqual(len(store.value["claims"]), 1)
+        self.assertEqual(store.value["claims"][0]["worker"], WORKER)
+        self.assertEqual(store.value["claims"][0]["max_runtime_seconds"], 14400)
+        self.assertNotEqual(store.value["claims"][0]["run_id"], "run-old")
+        self.assertEqual(store.value["version"], start["version"] + 1)
+
+    def test_overlap_precheck_blocks_a_second_live_instance_at_boundary(self):
+        live = {"path": PATH, "blob_sha": SHA, "worker": WORKER,
+                "claimed_at": iso(self.T0 + timedelta(seconds=14399)),
+                "run_id": "run-a"}
+        q = queue(claims=[live], version=9)
+        before = json.dumps(q, sort_keys=True)
+        now = self.T0 + timedelta(seconds=14400)
+        self.assertEqual(poll.worker_overlap_decision(q, WORKER, "run-b", now=now),
+                         poll.OVERLAP_REASON)
+        self.assertEqual(json.dumps(q, sort_keys=True), before,
+                         "overlap precheck must be strictly read-only")
+        # A stale own claim is ordinary crash recovery, NOT a second instance.
+        stale = {**live, "claimed_at": iso(self.T0), "run_id": "run-stale"}
+        self.assertEqual(poll.worker_overlap_decision(
+            queue(claims=[stale]), WORKER, "run-b", now=now), "none")
+
+    def test_result_idempotency_survives_takeover_at_boundary(self):
+        tmp, root = fresh_root()
+        try:
+            result_path = poll.deterministic_result_path(PATH, SHA)
+            (root / result_path).write_text(
+                f"task={PATH}\nblob_sha={SHA}\n", encoding="utf-8")
+            expiry = self.T0 + timedelta(seconds=poll.CLAIM_TTL_SECONDS)
+            taken = poll.takeover_claim_with_identity(
+                self._expired_foreign(), PATH, SHA, WORKER,
+                at=iso(expiry), now=expiry)
+            new_run_id = taken["claims"][0]["run_id"]
+            self.assertNotIn(new_run_id, result_path)
+            for worker in (OTHER, WORKER):
+                rid = poll.new_run_id(worker, PATH, SHA)
+                self.assertNotIn(rid, poll.deterministic_result_path(PATH, SHA))
+                self.assertEqual(poll.find_prior_result(root, PATH, SHA),
+                                 result_path)
+            self.assertEqual(len(list((root / "results").glob("*.md"))), 1,
+                             "a takeover must NEVER create a second result")
+        finally:
+            tmp.cleanup()
+
+    def test_no_production_caller_disables_lease_policy(self):
+        import inspect
+        self.assertIs(
+            inspect.signature(poll.heartbeat_claim)
+            .parameters["enforce_policy"].default, True,
+            "enforcement must be on by default")
+        scripts_dir = Path(__file__).resolve().parent
+        offenders = [p.name for p in sorted(scripts_dir.glob("*.py"))
+                     if p.name not in ("ai_team_poll.py", Path(__file__).name)
+                     and "enforce_policy" in p.read_text(encoding="utf-8")]
+        self.assertEqual(offenders, [],
+                         "no caller may bypass interval / cap / timeout")
+
+    def test_all_four_live_specs_state_14400_and_not_18000(self):
+        for name in ("AUTOMATION_PROMPT_V23.md",
+                     "AUTOMATION_PROMPT_V23_FULL.md",
+                     "CONFIG.md", "CONFIG_V23_DRAFT.md"):
+            text = (ROOT / "automation" / name).read_text(encoding="utf-8")
+            self.assertIn("14400", text, f"{name} must state the C3 ceiling")
+            self.assertNotIn("18000", text,
+                             f"{name} must not keep the obsolete ceiling")
 
 
 if __name__ == "__main__":

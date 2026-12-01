@@ -101,7 +101,7 @@ MAX_TASKS     = 1
 
 1. 重读 `queue.json` 取最新 `Q2_SHA` / `Q2_VER` / `Q2_CLAIMS`。若 `Q2_VER != Q_VER` → 输出「队列已被其他写入者更新，本轮放弃」，零写入，结束。
 2. 若 `Q2_CLAIMS` 中已有 `(path, T_SHA)`：`worker == WORKER_ID` → 视为自己上一轮未收敛的 claim，**直接复用**其 `run_id`，跳到第 3 步（不新增条目、不递增 version）；`worker != WORKER_ID` → 输出「他人持有 claim，本轮放弃」，零写入，结束。
-3. 否则用 `create_or_update_file` 写新队列（`sha=Q2_SHA`）：`version = Q2_VER + 1`；`generated_at` = 当前 UTC；`items` / `blocked` / `policy` **逐字保持 Q2 原值**；`claims = Q2_CLAIMS + {"path": path, "blob_sha": T_SHA, "worker": WORKER_ID, "claimed_at": <UTC>, "run_id": new_run_id(...), "scope_id": execution_identity(...), "started_at": <UTC>, "last_heartbeat_at": <UTC>, "lease_expires_at": <UTC+TTL>, "renew_count": 0, "heartbeat_interval_seconds": 600, "max_renewals": 12, "max_runtime_seconds": 18000}`；commit message：`chore(auto): claim <path>`。409 → 输出「领取冲突，本轮放弃」，零写入，结束（不重试）。
+3. 否则用 `create_or_update_file` 写新队列（`sha=Q2_SHA`）：`version = Q2_VER + 1`；`generated_at` = 当前 UTC；`items` / `blocked` / `policy` **逐字保持 Q2 原值**；`claims = Q2_CLAIMS + {"path": path, "blob_sha": T_SHA, "worker": WORKER_ID, "claimed_at": <UTC>, "run_id": new_run_id(...), "scope_id": execution_identity(...), "started_at": <UTC>, "last_heartbeat_at": <UTC>, "lease_expires_at": <UTC+TTL>, "renew_count": 0, "heartbeat_interval_seconds": 600, "max_renewals": 12, "max_runtime_seconds": 14400}`；commit message：`chore(auto): claim <path>`。409 → 输出「领取冲突，本轮放弃」，零写入，结束（不重试）。
 4. 回读 `queue.json` 确认 `version == Q2_VER + 1` 且 claims 含本条。不成立 → 输出异常并结束（不再写任务文件）。
 
 **I11（原始快照 SHA）**：领取的 CAS 必须呈现第 4.1 步读到的 `Q2_SHA`，绝不能在写时重新读取当前 sha 顶替。并发专项 harness `scripts/cas_harness.py::SnapshotStore` 用不可变 `Snapshot(value, sha)` + 读/写双屏障强制该语义，并以负向对照证明「用当前 sha」会让两个消费者同时成功。
@@ -119,10 +119,10 @@ MAX_TASKS     = 1
 3. 结果文件：`results/<任务文件名去扩展名>-<执行前 blob_sha 前 12 位>.md`（**确定性命名**，只新增）。正文必须包含：任务路径、执行前 blob_sha、开始/结束 UTC、`WORKER_ID`、`run_id`、具体做了什么、证据（commit / 文件链接）、明确未做与未验证项，以及独立两行 `task=<path>` 与 `blob_sha=<blob_sha>`。
 4. **心跳间隔**：`HEARTBEAT_INTERVAL_SECONDS = 600`。长任务每 10 分钟调用一次 `heartbeat_claim(queue, path, blob_sha, worker, run_id, at)`；过早到达的心跳被拒绝（不写队列、不消耗续期配额），过晚/超时的租约不再续期。
 5. **租约续期上限**：`MAX_LEASE_RENEWALS = 12`。`renew_count` 达到上限即触发**超时退出**，绝不无限续租把任务永久挂住。
-6. **绝对超时**：`MAX_TASK_RUNTIME_SECONDS = 18000`（从 `started_at` 起算）。超过上限或续期耗尽 → `lease_policy_decision()` 返回 `timeout_exit`：**不新建尝试、不重试**，走 §8 失败分支并写 `失败（lease_timeout_exit）`、清 claim。
+6. **绝对超时**：`MAX_TASK_RUNTIME_SECONDS = 14400`（从 `started_at` 起算）。该值由 GPT 上线前指令按 Muse 第三轮 §4 建议收紧，等于 `CLAIM_TTL_SECONDS + MAX_LEASE_RENEWALS × HEARTBEAT_INTERVAL_SECONDS = 7200 + 12 × 600`，即他人可接管租约的最早时刻，消除「已可接管但卡住的 worker 不自退」的重叠窗口。**合作型 worker 仍在第 13 次心跳（约 7800s）因续租耗尽退出，不得声称任务可跑 4 小时。**超过上限或续期耗尽 → `lease_policy_decision()` 返回 `timeout_exit`：**不新建尝试、不重试**，走 §8 失败分支并写 `失败（lease_timeout_exit）`、清 claim。边界时刻（续租耗尽 / 14400 / 14401 / 恰好到期接管 / 双接管者并发）由 `scripts/ai_team_round3_test.py::C3LeaseBoundaryConcurrency` 实测，不是只改常量。
 7. **唯一执行身份（I12）**：每次独立执行尝试由 `new_run_id()` 生成全新 `run_id`（含 UUID4，跨进程唯一）；`scope_id = execution_identity(worker, path, blob_sha)` 保持稳定。续租必须 `worker` 与 `run_id` 同时匹配；他人活租约绝不接管；他人**过期**租约由 `takeover_claim_with_identity()` 接管时生成全新 `run_id` 并保留 `taken_over_from` / `taken_over_at`。
 8. **结果幂等**：结果路径只由 `(path, blob_sha)` 决定，**不含 `run_id`**。同名已存在 → 视为上一轮已写入，跳过本步（幂等），`find_prior_result()` 与 `gate_decision()` 保证不产生第二个结果文件。
-9. **WORKER_ID 重叠防护（正式 C3 第 3 项 / I14）**：`WORKER_ID = workbuddy-hourly-01` 为单例身份，强制手段为三层——(a) §2 第 5 步的只读预检 `worker_overlap_decision()`：发现同一 `worker`、非 stale、`run_id` 不同的另一条活 claim 即 `overlapping_run`，**零写入退出**（不写 claim / 状态 / 结果 / 台账 / `errors.md`）；(b) 队列 blob sha CAS 领取（I2/I7）：同一毫秒双启动时只有一个写成功，另一个 409 放弃；(c) 调度层单点：自动化仍 `PAUSED`、prompt 仍 v2，重新启用或增加共用该 `WORKER_ID` 的调度源须所有者书面授权。stale / 时间戳畸形 / 他人 claim 不算活实例，仍须可恢复。实现见 `scripts/ai_team_poll.py::overlapping_run_detected()` / `worker_overlap_decision()`，`OVERLAP_REASON = "overlapping_run"`。正式 C3 建议值（TTL/4、6 次）与本实现固定值（600s / 12 次 / 18000s）的差异已在 `AUTOMATION_PROMPT_V23.md` §4.1 书面说明，待 GPT 裁决。
+9. **WORKER_ID 重叠防护（正式 C3 第 3 项 / I14）**：`WORKER_ID = workbuddy-hourly-01` 为单例身份，强制手段为三层——(a) §2 第 5 步的只读预检 `worker_overlap_decision()`：发现同一 `worker`、非 stale、`run_id` 不同的另一条活 claim 即 `overlapping_run`，**零写入退出**（不写 claim / 状态 / 结果 / 台账 / `errors.md`）；(b) 队列 blob sha CAS 领取（I2/I7）：同一毫秒双启动时只有一个写成功，另一个 409 放弃；(c) 调度层单点：自动化仍 `PAUSED`、prompt 仍 v2，重新启用或增加共用该 `WORKER_ID` 的调度源须所有者书面授权。stale / 时间戳畸形 / 他人 claim 不算活实例，仍须可恢复。实现见 `scripts/ai_team_poll.py::overlapping_run_detected()` / `worker_overlap_decision()`，`OVERLAP_REASON = "overlapping_run"`。正式 C3 建议值（TTL/4、6 次）与本实现固定值（600s / 12 次 / 14400s）的差异已在 `AUTOMATION_PROMPT_V23.md` §4.1 书面说明；GPT 上线前指令已裁决「原则上接受 Muse 建议」：保留 600 / 12，仅把最大租期收紧为 14400，代码、指令、配置与测试已同步。
 
 ## 7. 第 5 步：结果回传与闭环（顺序不可调换）
 
@@ -168,7 +168,7 @@ MAX_TASKS     = 1
 任务：<path 或 无>  claim: <新增/复用/未创建>  queue: v<起>→v<止>
 写入：results=<路径或 无>  status=<进行中→待审核 / 失败 / 保持失败终态>  processed=<条数>  claims=<剩余条数>
 commit：<sha1, sha2, ...>
-不变式自检：I1..I13 <全部成立 / 违例项>
+不变式自检：I1..I14 <全部成立 / 违例项>
 未验证/未做：<列表>
 ```
 
@@ -181,11 +181,11 @@ commit：<sha1, sha2, ...>
 | CAS | 只要求「带读到的 sha」 | I11 明确**原始快照 SHA**，写时禁止重读当前 sha；harness 双屏障 + 负向对照 |
 | `run_id` | `execution_identity()` 稳定派生，同一任务永远同一个 | I12 每次尝试 `new_run_id()` 唯一；`scope_id` 保持稳定 |
 | 结果幂等 | 按 `(path, blob_sha)` | 不变，明确**不按 run_id** |
-| 心跳 | 可无限续租 | 600s 间隔、12 次上限、18000s 绝对超时、`timeout_exit` 终态 |
+| 心跳 | 可无限续租 | 600s 间隔、12 次上限、14400s 绝对超时、`timeout_exit` 终态 |
 | `recovered_after_failed` | 只返回判定，无收尾 | I13 完整收尾四件套 + CAS 落库 + 重复执行防护 |
 | 幂等门禁顺序 | `content_changed` 在 `resume_in_progress` 前 | 进行中优先，修复永久孤立 |
-| 不变式 | I1..I10 | I1..I13 |
+| 不变式 | I1..I10 | I1..I14 |
 
 ## 13. 明确未验证事项（不得标为通过）
 
-v2.3 **未部署**；真实 `schedule` Actions run、`queue` 作业写队列、自动化本体真实驱动、真实业务任务链路、GitHub Actions runner 上的 100/10 次连续验证、极端同毫秒双写、`.github/workflows/` 接入统一测试入口（需所有者批准）、生产 CONFIG 切换（禁止）、Muse 自动审核（另行立项）——**一律未验证**。本文件的所有代码级证据仅为离线隔离测试，见 `ROUND3_REMEDIATION_REPORT.md` 与 `ROUND3_STRESS_LOG.md`。
+v2.3 **未部署**；真实 `schedule` Actions run、`queue` 作业写队列、自动化本体真实驱动、真实业务任务链路、GitHub Actions runner 上的连续压力验证、极端同毫秒双写、生产自动化 prompt 切换与重新启用、Muse 自动审核（另行立项）——**一律未验证**。已完成的 C5：`verify` 作业已在 **Python 3.11** 上通过 `scripts/run_all_tests.py` 跑全套（见 `C5_CI_VERIFICATION_REPORT.md`）；已完成的 C4：本分支 `CONFIG.md` 已更新至 v2.3 配置说明，**`main` 上的生产配置未改、自动化仍 PAUSED / v2**（见 `C4_CONFIG_CONSISTENCY_CHECK.md`）。以上均为文档与离线/CI 证据，不等于生产已上线。本文件的所有代码级证据仅为离线隔离测试，见 `ROUND3_REMEDIATION_REPORT.md` 与 `ROUND3_STRESS_LOG.md`。

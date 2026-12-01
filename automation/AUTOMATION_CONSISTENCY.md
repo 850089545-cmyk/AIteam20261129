@@ -77,3 +77,7 @@ A 与 B 一致的部分：REPO、TARGET_BRANCH=main、WORKER_ID、MAX_TASKS=1、
 3. **批准 CI 接入**：把 `scripts/ai_team_recovery_test.py` 挂入 `.github/workflows/ai-team-poll.yml` 的 `verify` 作业。该路径受硬边界保护，本轮**未修改 workflow**；24 项新测试目前仅由人工本地执行，未被 CI 覆盖。
 4. 合并 PR #6 后，首轮应观察到：main 上队列文件存在且生产者入队；消费者摘要出现 `恢复候选` / `幂等门禁` 字段与 I1..I13 自检。
 5. 在 v2.2 真正部署并产生真实运行记录前，上线状态仍应标注为**「部分启用」**。
+
+---
+
+> **状态补记（2026-12-01，GPT 上线前最终整改指令；本文件为历史快照，正文与数字不回溯改写）**：C3 最大租期已按 Muse 第三轮 §4 建议收紧为 **14400**（保留 600 / 12，并补边界与并发实测）；C4 已获授权在**测试分支**把 `automation/CONFIG.md` 更新至 v2.3（`main` 生产配置未改、v2.3 未部署，**C4 未最终通过**）；C5 CI 接线已完成；C6 两份历史结果文件已保留原文并补真实来源/状态标记。当前口径以 `automation/CONFIG.md`、`automation/C4_CONFIG_CONSISTENCY_CHECK.md` 与 `automation/FINAL_REMEDIATION_REPORT_C3_C4_C6.md` 为准；Muse 原文见 `AUDIT_ROUND1_MUSE.md` / `AUDIT_ROUND2_MUSE.md` / `AUDIT_ROUND3_MUSE.md`（提交 `d1cfbbe2`）。

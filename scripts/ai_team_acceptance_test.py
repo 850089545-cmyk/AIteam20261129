@@ -216,14 +216,20 @@ class OfficialC3Lease(unittest.TestCase):
         s4 = section(doc("AUTOMATION_PROMPT_V23.md"), "## 4.", "## 5.")
         for token in ("HEARTBEAT_INTERVAL_SECONDS", "600",
                       "MAX_LEASE_RENEWALS", "12", "MAX_TASK_RUNTIME_SECONDS",
-                      "18000", "timeout_exit", "超时", "new_run_id()",
+                      "14400", "timeout_exit", "超时", "new_run_id()",
                       "scope_id", "execution_identity", "不是「每次执行唯一」",
                       "WORKER_ID", "workbuddy-hourly-01", "overlapping_run",
                       "worker_overlap_decision", "零写入退出", "PAUSED"):
             self.assertIn(token, s4, f"V23 §4 missing {token!r}")
         self.assertEqual(poll.HEARTBEAT_INTERVAL_SECONDS, 600)
         self.assertEqual(poll.MAX_LEASE_RENEWALS, 12)
-        self.assertEqual(poll.MAX_TASK_RUNTIME_SECONDS, 18000)
+        self.assertEqual(poll.MAX_TASK_RUNTIME_SECONDS, 14400)
+        self.assertEqual(
+            poll.CLAIM_TTL_SECONDS +
+            poll.MAX_LEASE_RENEWALS * poll.HEARTBEAT_INTERVAL_SECONDS,
+            poll.MAX_TASK_RUNTIME_SECONDS,
+            "C3 ladder: self-exit ceiling == earliest takeover moment")
+        self.assertNotIn("18000", s4, "obsolete ceiling must be gone from V23")
         self.assertEqual(poll.OVERLAP_REASON, "overlapping_run")
 
     def test_full_prompt_and_config_draft_write_overlap_enforcement(self):
@@ -268,6 +274,16 @@ class OfficialC3Lease(unittest.TestCase):
         self.assertEqual(len(store.value["claims"]), 1)
         self.assertEqual(store.value["version"], start["version"] + 1)
 
+    def test_gpt_accepted_muse_round3_14400_recommendation(self):
+        """The 14400 change is traceable to Muse's independent calculation."""
+        audit = doc("AUDIT_ROUND3_MUSE.md")
+        self.assertIn("MAX_TASK_RUNTIME_SECONDS", audit)
+        self.assertIn("14400", audit)
+        self.assertIn("重叠窗口", audit)
+        self.assertEqual(poll.MAX_TASK_RUNTIME_SECONDS, 14400)
+        self.assertEqual(poll.HEARTBEAT_INTERVAL_SECONDS, 600)
+        self.assertEqual(poll.MAX_LEASE_RENEWALS, 12)
+
     def test_shim_reexports_the_overlap_helpers_unchanged(self):
         for name in ("overlapping_run_detected", "worker_overlap_decision"):
             self.assertIs(getattr(poll, name), getattr(v22, name))
@@ -296,10 +312,20 @@ class OfficialC4AndBoundaries(unittest.TestCase):
             self.assertIn(token, text)
         self.assertGreater(len(text), 8000, "a standalone prompt cannot be a delta")
 
-    def test_production_config_unchanged_and_c5_wiring_bounded(self):
-        production = doc("CONFIG.md")
-        self.assertIn("当前执行 v2，v2.2 未部署", production)
-        self.assertNotIn("当前执行 v2.3", production)
+    def test_config_is_v23_on_test_branch_only_and_c5_wiring_bounded(self):
+        # GPT pre-launch directive item 2 AUTHORISED updating CONFIG.md to v2.3
+        # on the TEST BRANCH only. Flip the pre-authorisation assertion, keep
+        # and strengthen every deployment / workflow boundary.
+        config = doc("CONFIG.md")
+        for token in ("v2.3", "未部署", "PAUSED", "main", "f119c49",
+                      "14400", "AUTOMATION_PROMPT_V23_FULL.md",
+                      "C6_LEGACY_RESULTS_PROVENANCE.md", "不标记最终通过"):
+            self.assertIn(token, config, f"CONFIG.md missing {token!r}")
+        self.assertNotIn("当前执行 v2，v2.2 未部署", config,
+                         "obsolete v2.2 production statement must be gone")
+        self.assertNotIn("当前执行 v2.3", config,
+                         "v2.3 is NOT deployed / executing")
+        self.assertNotIn("18000", config, "obsolete C3 ceiling must be gone")
         wf = (ROOT / ".github" / "workflows" / "ai-team-poll.yml").read_text(
             encoding="utf-8")
         # C5 (authorised 2026-12-01): verify runs the FULL suite on Python 3.11.
@@ -318,6 +344,18 @@ class OfficialC4AndBoundaries(unittest.TestCase):
             self.assertIn(token, wf, f"pre-C5 workflow contract lost: {token}")
         self.assertNotIn("secrets.", wf)
 
+    def test_c4_consistency_check_is_archived_and_bounded(self):
+        text = doc("C4_CONFIG_CONSISTENCY_CHECK.md")
+        for token in ("14400", "CONFIG.md", "AUTOMATION_PROMPT_V23_FULL.md",
+                      "main", "PAUSED", "不标记最终通过", "I1..I14"):
+            self.assertIn(token, text, f"C4 consistency record missing {token!r}")
+
+    def test_c6_provenance_archive_exists_for_muse_review(self):
+        text = doc("C6_LEGACY_RESULTS_PROVENANCE.md")
+        for token in ("保留原始内容", "补充真实来源", "不得伪造历史验收结果",
+                      "not_asserted", "08dd96b1", "57ad6474"):
+            self.assertIn(token, text)
+
     def test_c4_second_item_and_c5_are_explicitly_not_claimed_as_passed(self):
         draft = doc("CONFIG_V23_DRAFT.md")
         report = doc("ROUND3_ACCEPTANCE_REPORT_C1_C4.md")
@@ -327,6 +365,10 @@ class OfficialC4AndBoundaries(unittest.TestCase):
         self.assertIn("等待", report)
         self.assertIn("不得宣告", report)
         self.assertIn("禁止切换生产", draft)
+        # The historical report/draft keep their pre-authorisation wording;
+        # the NEW config must explicitly refuse to mark C4 as finally passed.
+        self.assertIn("阶段性", doc("CONFIG.md"))
+        self.assertIn("未部署", doc("CONFIG.md"))
 
 
 if __name__ == "__main__":

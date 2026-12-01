@@ -5,6 +5,8 @@
 > **不切换生产 CONFIG**：现有 `automation/CONFIG.md` 是生产配置文件，本轮**完全未改动**（其 §4.2 仍如实记载「当前执行 v2，v2.2 未部署」）。本草案不是生效配置，不得据此认定协议已上线。任何把生产 CONFIG 切换为 v2.3、把自动化 prompt 切换为 v2.3、重新启用自动化、合并 PR #6 的操作，均需仓库所有者另行书面授权，本轮一律未执行。
 >
 > 授权依据：Issue #5（2026-11-30 批准方案 A）。范围：仅 `automation/plan-a-poll` 测试分支新增文档；未改 `main`、未改 `.github/workflows/`、未改仓库设置/权限/Secrets、未删除任何文件。
+>
+> **状态补记（2026-12-01，GPT 上线前最终整改指令 C4，不回溯改写上文）**：上文「`automation/CONFIG.md` 完全未改动」是**本草案产出时（第三轮）的历史状态**。GPT 后续已授权**仅在测试分支**把 `automation/CONFIG.md` 更新至 v2.3（见该文件与 `C4_CONFIG_CONSISTENCY_CHECK.md`）；**`main` 上不存在该文件、生产配置未改**，自动化仍 `PAUSED` / v2。本草案保留为历史文档，不再作为生效配置；C4 仍为**阶段性满足，未标记最终通过**。
 
 ---
 
@@ -58,8 +60,10 @@ GitHub 官方限制（已核实）：scheduled workflow 最短 5 分钟、只在
 | `CLOCK_SKEW_TOLERANCE_SECONDS` | 300 | 未来时间戳超容差视为 stale |
 | `HEARTBEAT_INTERVAL_SECONDS` | **600** | 两次心跳最小间隔；过早心跳被拒，不写队列、不消耗配额 |
 | `MAX_LEASE_RENEWALS` | **12** | 单次尝试续期上限；达到即 `timeout_exit` |
-| `MAX_TASK_RUNTIME_SECONDS` | **18000** | 从 `started_at` 起算的绝对墙钟上限 |
+| `MAX_TASK_RUNTIME_SECONDS` | **14400** | 从 `started_at` 起算的绝对墙钟上限；= `CLAIM_TTL_SECONDS` + `MAX_LEASE_RENEWALS` × `HEARTBEAT_INTERVAL_SECONDS` = 7200 + 12 × 600，即他人可接管的最早时刻 |
 | `TIMEOUT_REASON` | `lease_timeout_exit` | 超时退出的失败原因码 |
+
+**C3 最终整改（GPT 上线前指令，依据 `AUDIT_ROUND3_MUSE.md` §4）**：GPT 已原则上接受 Muse 建议，保留 600s / 12 次，仅把绝对上限收紧为 **14400**，使自限退出不晚于他人可接管时刻，重叠窗口消失。合作型 worker 仍约 7800s 退出，不得声称任务可跑 4 小时。代码、V23 §4.1、FULL §6、本草案 §4.2 与新增边界/并发测试已同步（见 `C4_CONFIG_CONSISTENCY_CHECK.md`）。
 
 `lease_policy_decision()` 判定顺序（不可调换）：`not_owner` → `run_id_mismatch` → **`timeout_exit`（runtime 超限 / 续期耗尽）** → `stale` → `heartbeat_too_soon` → `renew`。超时必须**优先于** stale 判定，否则长任务永远被 stale 抢先、超时机制形同虚设。超时退出是**终态**：写 `失败（lease_timeout_exit）`、追加 `errors.md`、台账记 `failed`、清 claim；**不新建尝试、不重试**。
 
@@ -102,13 +106,13 @@ stale / 时间戳缺失或畸形 / 超过 300 秒未来时间戳的 claim 与他
 |---|---|---|
 | `scripts/ai_team_poll_test.py` | 45 | 生产者、CAS、并发、失败熔断 |
 | `scripts/ai_team_recovery_test.py` | 24 | 租约、恢复候选、幂等门禁 |
-| `scripts/pr6_offline_audit_test.py` | 16 | 交付契约、本地 bare git 回放、原始快照 CAS |
+| `scripts/pr6_offline_audit_test.py` | 19 | 交付契约、本地 bare git 回放、原始快照 CAS、**C6 历史结果来源契约** |
 | `scripts/ai_team_remediation_test.py` | 18 | 隔离、心跳策略、中断恢复 |
-| `scripts/ai_team_round3_test.py` | 33 | 原始快照 CAS（含负向对照）、收尾、唯一 run_id、WORKER_ID 重叠 |
-| `scripts/ai_team_acceptance_test.py` | **17**（补正批次新增） | 正式 C1–C5 静态契约、C2 反向对照、CAS 双启动、硬边界 |
-| **合计** | **153** | `python scripts/run_all_tests.py`（6 个模块，动态计数，连续 3 次 0 失败） |
+| `scripts/ai_team_round3_test.py` | 44 | 原始快照 CAS（含负向对照）、收尾、唯一 run_id、WORKER_ID 重叠、**C3 14400 边界与并发实测** |
+| `scripts/ai_team_acceptance_test.py` | 20 | 正式 C1–C5 静态契约、C2 反向对照、CAS 双启动、硬边界、**C4 v2.3 配置契约 + C6 档案契约** |
+| **合计** | **170** | `python scripts/run_all_tests.py`（6 个模块，`countTestCases()` 动态计数） |
 
-统一入口 `scripts/run_all_tests.py`；压力验证 `scripts/run_stress_validation.py --concurrency-runs 100 --regression-runs 10`。用例数由 `suite.countTestCases()` 动态统计，**新增测试后如实变化，不硬编码 101 / 132**。**尚未接入 CI**（改 `.github/workflows/` 需所有者批准，本轮未改 workflow）。
+统一入口 `scripts/run_all_tests.py`；压力验证 `scripts/run_stress_validation.py --concurrency-runs 100 --regression-runs 10`。用例数由 `suite.countTestCases()` 动态统计，**新增测试后如实变化，不硬编码 101 / 132 / 153**。C5 已获 GPT 单独授权接线：`verify` 作业在 Python 3.11 上跑该统一入口（见 `C5_CI_VERIFICATION_REPORT.md`）；本表数字以本批次最终整改报告为准。
 
 ## 10. 实现状态（如实标注）
 
@@ -130,3 +134,16 @@ stale / 时间戳缺失或畸形 / 超过 300 秒未来时间戳的 claim 与他
 | C5 CI 接线授权 + Python 3.11 `verify=success` | `.github/workflows/ai-team-poll.yml` | **等待授权，未执行**：workflow 逐字未改，3.11 未验证。 |
 
 **结论**：C5 未做、C4 第 2 项受硬边界约束未做，故**不得宣告 C1–C5 全部满足**；本草案也不得被当作生效配置。
+
+---
+
+## 12. 状态补记（2026-12-01，GPT 上线前最终整改指令；上表为授权前历史快照，不回溯改写）
+
+| 条件 | 授权后实际状态 | 权威文档 |
+|---|---|---|
+| C3 | GPT 原则上接受 Muse 第三轮 §4 建议：`MAX_TASK_RUNTIME_SECONDS` = **14400**，保留 600 / 12；新增边界与并发实测 | `AUTOMATION_PROMPT_V23.md §4.1`、`scripts/ai_team_round3_test.py::C3LeaseBoundaryConcurrency` |
+| C4 | GPT 授权**测试分支** `CONFIG.md` 更新至 v2.3；`main` 生产配置未改，v2.3 未部署，**C4 阶段性满足、未最终通过** | `CONFIG.md`、`C4_CONFIG_CONSISTENCY_CHECK.md` |
+| C5 | 已授权接线并取得 Python 3.11 `verify=success` | `C5_CI_VERIFICATION_REPORT.md` |
+| C6 | GPT 决定保留原文、补真实来源与状态标记、不伪造历史验收结果 | `C6_LEGACY_RESULTS_PROVENANCE.md`、`automation/state/c6-legacy-results.json` |
+
+本草案仍是**未部署**的历史草案；当前配置口径以 `CONFIG.md` 与 `FINAL_REMEDIATION_REPORT_C3_C4_C6.md` 为准。
