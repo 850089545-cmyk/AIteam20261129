@@ -1,15 +1,7 @@
 {
-  "version": 11,
-  "generated_at": "2026-11-30T08:20:00Z",
-  "items": [
-    {
-      "path": "tasks/zz-selftest-prompt-v2-fail.md",
-      "blob_sha": "745f4184f288b5ff428d98c3037e1ed3f134d3f4",
-      "owner": "WorkBuddy",
-      "status": "待办",
-      "detected_at": "2026-11-30T08:20:00Z"
-    }
-  ],
+  "version": 12,
+  "generated_at": "2026-11-30T08:55:00Z",
+  "items": [],
   "blocked": [],
   "claims": [],
   "policy": {
