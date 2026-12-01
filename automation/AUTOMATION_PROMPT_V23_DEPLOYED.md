@@ -185,3 +185,15 @@ commit：<sha1, sha2, ...>
 ## 13. 明确未验证事项（不得标为通过）
 
 v2.3 **未部署**；真实 `schedule` Actions run、`queue` 作业写队列、自动化本体真实驱动、真实业务任务链路、GitHub Actions runner 上的连续压力验证、极端同毫秒双写、生产自动化 prompt 切换与重新启用、Muse 自动审核（另行立项）——**一律未验证**。已完成的 C5：`verify` 作业已在 **Python 3.11** 上通过 `scripts/run_all_tests.py` 跑全套（见 `C5_CI_VERIFICATION_REPORT.md`）；已完成的 C4：本分支 `CONFIG.md` 已更新至 v2.3 配置说明，**`main` 上的生产配置未改、自动化仍 PAUSED / v2**（见 `C4_CONFIG_CONSISTENCY_CHECK.md`）。以上均为文档与离线/CI 证据，不等于生产已上线。本文件的所有代码级证据仅为离线隔离测试，见 `ROUND3_REMEDIATION_REPORT.md` 与 `ROUND3_STRESS_LOG.md`。
+---
+
+## 14. 部署态状态覆盖（GPT-DEPLOY-20261201-01，唯一当前生效口径）
+
+> §13 及文中其余「未部署 / main 生产配置未改 / prompt 仍 v2 / 切换需另行授权」等表述均为 **部署前基线快照**，按不回溯改写惯例逐字保留；与本节冲突时**一律以本节为准**。
+
+- **v2.3 已部署**：本文件已作为 WorkBuddy 自动化 `fe517472-e9de-4251-88a1-44a29359143f` 的生效 prompt；PR #6 已合并至 `main`（merge commit `023e92d44b0ee490c596d5624ad453341268c5b6`）；生产 `automation/CONFIG.md` 已同步为 v2.3 部署态（顶部状态块为当前口径）。
+- **自动化仍 PAUSED**：定时执行未恢复、未新建自动化、未投放真实业务任务；重新启用须 GPT 另行书面授权。§9(c) 中的「prompt 仍 v2」应读作「prompt 已为 v2.3 部署态，自动化仍 PAUSED」。
+- **参数一致**：`CLAIM_TTL_SECONDS=7200`、`HEARTBEAT_INTERVAL_SECONDS=600`、`MAX_LEASE_RENEWALS=12`、`MAX_TASK_RUNTIME_SECONDS=14400`，闭合 `7200 + 12×600 = 14400`；脚本 / 指令 / 配置 / 测试四方一致，无 18000 残留。
+- **仍未验证**：真实 `schedule` Actions run、`queue` 作业写 main、自动化本体真实驱动、真实业务任务链路、极端同毫秒双写、Muse 自动接收 / 审核 / 回传闭环、单任务受控试运行完整闭环。
+- **C4 仍为阶段性交付**，不得据本文件认定最终通过；正式上线裁决属 GPT。
+- 本协议正文（§0–§13）逐字沿用已审核 HEAD `633eda960c72cac9efe9f86538c48e719e82784d`，未改任何协议语义。
