@@ -21,6 +21,7 @@ from ai_team_poll import (  # noqa: F401  (single source of truth)
     MAX_CONSECUTIVE_FAILURES,
     MAX_LEASE_RENEWALS,
     MAX_TASK_RUNTIME_SECONDS,
+    OVERLAP_REASON,
     TIMEOUT_REASON,
     SELFTEST_PREFIXES,
     SELFTEST_REASON,
@@ -49,6 +50,7 @@ from ai_team_poll import (  # noqa: F401  (single source of truth)
     locked_baseline_paths,
     new_run_id,
     now_iso,
+    overlapping_run_detected,
     parse_ts,
     preserve_claims,
     recovery_candidates,
@@ -60,6 +62,7 @@ from ai_team_poll import (  # noqa: F401  (single source of truth)
     set_status,
     takeover_claim,
     takeover_claim_with_identity,
+    worker_overlap_decision,
 )
 
 

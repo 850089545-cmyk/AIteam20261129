@@ -254,9 +254,16 @@ class RecoveredAfterFailedCloseout(unittest.TestCase):
         self.assertTrue(plan["never_mark_completed"])
         # status stays a failed terminal value
         self.assertEqual(plan["status"]["action"], "keep_failed_terminal")
-        # ordered writes: ledger then queue (no result write at all)
+        # (5) errors.md audit line - append-only, NOT counted toward the breaker
+        self.assertTrue(plan["errors"]["append"])
+        self.assertIn("reason=recovered_after_failed_closed",
+                      plan["errors"]["line"])
+        self.assertFalse(plan["errors"]["counts_toward_breaker"])
+        # ordered writes: ledger, queue, errors (no result write at all)
         self.assertEqual([w["path"] for w in plan["writes"]],
-                         [LEDGER_REL, QUEUE_REL])
+                         [LEDGER_REL, QUEUE_REL, "errors.md"])
+        self.assertTrue(next(w for w in plan["writes"]
+                             if w["path"] == "errors.md")["append_only"])
 
     def test_closeout_is_idempotent_and_never_duplicates_ledger_entry(self):
         q, p, run_id, task, _ = self.seed(ledger="already_failed")
@@ -266,7 +273,22 @@ class RecoveredAfterFailedCloseout(unittest.TestCase):
         self.assertFalse(plan["ledger"]["changed"])
         self.assertEqual(len(plan["ledger"]["value"]["items"]), 1)
         self.assertEqual(plan["ledger"]["value"]["version"], 2)
-        self.assertEqual([w["path"] for w in plan["writes"]], [QUEUE_REL])
+        self.assertEqual([w["path"] for w in plan["writes"]],
+                         [QUEUE_REL, "errors.md"])
+
+    def test_closeout_audit_line_is_never_appended_twice(self):
+        q, p, run_id, task, _ = self.seed()
+        plan = poll.recovered_failed_closeout_plan(
+            self.root, q, p, PATH, SHA, WORKER, run_id=run_id,
+            at="2026-12-01T12:00:00Z", task_text=task)
+        again = poll.recovered_failed_closeout_plan(
+            self.root, plan["claim_cleanup"]["value"], plan["ledger"]["value"],
+            PATH, SHA, WORKER, run_id=run_id, at="2026-12-01T12:00:00Z",
+            task_text=task, errors_text=plan["errors"]["content"])
+        self.assertFalse(again["errors"]["append"])
+        self.assertEqual(again["errors"]["content"],
+                         plan["errors"]["content"])
+        self.assertNotIn("errors.md", [w["path"] for w in again["writes"]])
 
     def test_existing_success_ledger_is_never_overwritten_with_failure(self):
         q, p, run_id, task, _ = self.seed(ledger="executed")
@@ -292,23 +314,36 @@ class RecoveredAfterFailedCloseout(unittest.TestCase):
             self.root, q, p, PATH, SHA, WORKER, run_id=run_id, task_text=task)
         q_store = SnapshotStore(q)
         p_store = SnapshotStore(p)
+        # errors.md is an append-only TEXT file, not a JSON document.
+        e_store = {"text": "", "sha": poll.git_blob_sha("")}
         original_q, original_p = q_store.sha, p_store.sha
+        original_e = e_store["sha"]
         presented = []
 
         def reader(rel):
+            if rel == "errors.md":
+                return e_store["text"], e_store["sha"]
             store = q_store if rel == QUEUE_REL else p_store
             snap = store.read()
             return dumps(snap.value), snap.sha
 
         def writer(rel, content, seen_sha):
+            presented.append((rel, seen_sha))
+            if rel == "errors.md":
+                if seen_sha != e_store["sha"]:
+                    raise StaleSnapshot("errors.md CAS conflict")
+                e_store["text"] = content
+                e_store["sha"] = poll.git_blob_sha(content)
+                return e_store["sha"]
             store = q_store if rel == QUEUE_REL else p_store
             snap = next(s for s in store.reads if s.sha == seen_sha)
-            presented.append((rel, seen_sha))
             return store.cas_write(snap, json.loads(content), kind="closeout")
 
         evidence = poll.apply_recovered_failed_closeout(plan, reader, writer)
-        self.assertEqual(len(evidence), 2)
-        self.assertEqual({sha for _, sha in presented}, {original_q, original_p})
+        self.assertEqual(len(evidence), 3)
+        self.assertEqual({sha for _, sha in presented},
+                         {original_q, original_p, original_e})
+        self.assertIn("recovered_after_failed_closed", e_store["text"])
         self.assertEqual(p_store.value["items"][0]["status"], "failed")
         self.assertEqual(q_store.value["claims"], [])
         self.assertTrue(poll.ledger_blocks(p_store.value, PATH, SHA))
@@ -446,10 +481,52 @@ class LeasePolicyAndIdentity(unittest.TestCase):
         self.assertGreater(poll.MAX_TASK_RUNTIME_SECONDS, poll.CLAIM_TTL_SECONDS)
         self.assertEqual(poll.TIMEOUT_REASON, "lease_timeout_exit")
 
+    def test_worker_id_overlap_is_detected_and_blocks_second_instance(self):
+        """Official C3 item 3: one live instance of workbuddy-hourly-01."""
+        first = {"path": PATH, "blob_sha": SHA, "worker": WORKER,
+                 "claimed_at": "2026-12-01T11:30:00Z", "run_id": "run-first"}
+        q = queue(items=[], claims=[first])
+        # Re-attaching to OUR OWN current attempt is recovery, not an overlap.
+        self.assertEqual(poll.overlapping_run_detected(
+            q, WORKER, "run-first", now=NOW), [])
+        self.assertEqual(poll.worker_overlap_decision(
+            q, WORKER, "run-first", now=NOW), "none")
+        # A second live instance necessarily has a DIFFERENT run_id.
+        second = {**first, "path": "tasks/b.md", "blob_sha": "b" * 40,
+                  "run_id": "run-second"}
+        q2 = queue(items=[], claims=[first, second])
+        self.assertEqual(len(poll.overlapping_run_detected(
+            q2, WORKER, "run-first", now=NOW)), 1)
+        self.assertEqual(poll.worker_overlap_decision(
+            q2, WORKER, "run-first", now=NOW), poll.OVERLAP_REASON)
+
+    def test_overlap_check_ignores_stale_and_foreign_claims(self):
+        stale = {"path": PATH, "blob_sha": SHA, "worker": WORKER,
+                 "claimed_at": "2026-12-01T08:00:00Z", "run_id": "run-old"}
+        foreign = {"path": "tasks/b.md", "blob_sha": "b" * 40,
+                   "worker": OTHER, "claimed_at": "2026-12-01T11:30:00Z",
+                   "run_id": "run-other"}
+        q = queue(items=[], claims=[stale, foreign])
+        self.assertEqual(poll.overlapping_run_detected(
+            q, WORKER, None, now=NOW), [])
+        self.assertEqual(poll.worker_overlap_decision(
+            q, WORKER, None, now=NOW), "none")
+
+    def test_overlap_precheck_is_read_only_zero_writes(self):
+        claimed = poll.claim_task_with_identity(
+            queue(), PATH, SHA, WORKER, at="2026-12-01T11:30:00Z")
+        before = json.dumps(claimed, sort_keys=True)
+        second_run_id = poll.new_run_id(WORKER, PATH, SHA)
+        self.assertEqual(poll.worker_overlap_decision(
+            claimed, WORKER, second_run_id, now=NOW), poll.OVERLAP_REASON)
+        self.assertEqual(json.dumps(claimed, sort_keys=True), before,
+                         "overlap precheck must not write anything")
+
     def test_shim_still_reexports_the_single_implementation(self):
         for name in ("new_run_id", "heartbeat_due", "renewal_budget_exhausted",
                      "runtime_exceeded", "lease_policy_decision",
-                     "recovered_failed_closeout_plan"):
+                     "recovered_failed_closeout_plan",
+                     "overlapping_run_detected", "worker_overlap_decision"):
             self.assertIs(getattr(poll, name), getattr(v22, name),
                           f"{name} must be the SAME object in both modules")
 

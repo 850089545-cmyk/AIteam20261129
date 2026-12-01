@@ -90,6 +90,17 @@ MAX_TASK_RUNTIME_SECONDS = 18000
 # Timeout exits are terminal; they must never be silently retried.
 TIMEOUT_REASON = "lease_timeout_exit"
 
+# ---------------------------------------------------------------------------
+# Official acceptance C3 item 3: WORKER_ID singleton enforcement.
+# ``workbuddy-hourly-01`` identifies ONE live consumer instance. A second live
+# instance writes a claim with a DIFFERENT run_id; detecting that claim at the
+# step-0 precheck is the mandatory mechanism that prevents two instances from
+# resuming / executing the same task at once. Combined with the queue blob-sha
+# CAS claim (I2/I7), a simultaneous second starter either sees an overlapping
+# live claim or loses the CAS with 409 - both end in a zero-write abort.
+# ---------------------------------------------------------------------------
+OVERLAP_REASON = "overlapping_run"
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -278,6 +289,45 @@ def classify_claim(
         return "none"
     prefix = "own" if str(found.get("worker", "")) == worker else "other"
     return prefix + ("_stale" if claim_is_stale(found, now, ttl) else "_fresh")
+
+
+def overlapping_run_detected(
+    queue: dict, worker: str, run_id: str | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    """Return OTHER *live* claims held by the SAME ``WORKER_ID``.
+
+    Official acceptance condition C3 item 3 requires a concrete enforcement
+    mechanism for "at most one instance uses workbuddy-hourly-01". A second
+    live instance necessarily holds a claim whose ``run_id`` differs from our
+    current attempt, so any such claim is proof of an overlap. The consumer
+    must then stop with ZERO writes (no claim, no status, no result, no
+    ledger, no errors.md) and leave the running instance untouched.
+
+    Stale / malformed / future-stamped claims are NOT live instances: they are
+    the ordinary crash-recovery input and must stay resumable. A claim belonging
+    to a different worker is somebody else's task, not our identity collision.
+    """
+    now = now or datetime.now(timezone.utc)
+    others = []
+    for item in active_claims(queue):
+        if str(item.get("worker", "")) != worker:
+            continue
+        if claim_is_stale(item, now):
+            continue
+        if run_id is not None and str(item.get("run_id", "")) == run_id:
+            continue  # our own current attempt, not another instance
+        others.append(item)
+    return others
+
+
+def worker_overlap_decision(
+    queue: dict, worker: str, run_id: str | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Strict step-0 precheck gate: ``"none"`` or ``"overlapping_run"``."""
+    return (OVERLAP_REASON if overlapping_run_detected(queue, worker, run_id, now)
+            else "none")
 
 
 def renew_claim(
@@ -1056,23 +1106,29 @@ def recovered_failed_closeout_plan(
     path: str, blob_sha: str, worker: str,
     run_id: str | None = None, at: str | None = None,
     reason: str = "boundary_blocked", task_text: str | None = None,
+    errors_text: str | None = None,
 ) -> dict:
     """PURE planner for the recovered_after_failed terminal branch.
 
     The v2.3 gate returns ``recovered_after_failed`` but previously had NO
     closeout: no result confirmation, no ledger check, no claim cleanup and
     therefore no proof that a second round could not re-execute the task.
-    This planner produces an ordered, CAS-ready write list covering exactly
-    those four requirements. It writes NOTHING by itself.
+    This planner produces an ordered, CAS-ready write list covering the full
+    official C2 closeout. It writes NOTHING by itself.
 
-    Four guarantees:
+    Official C2 / V23 §3.3 - six guarantees (documentation and code aligned):
       1. Result confirmation  - find_prior_result() is consulted; a second
          result file is NEVER created (results/ stays append-only, I5).
       2. Ledger update        - a (path, blob_sha) entry is ensured with an
          explicit status=failed; an existing entry is never duplicated.
-      3. Claim cleanup        - only this worker's matching claim is removed;
+      3. Task status          - stays a 失败（...）terminal; never flipped back
+         to 待办 / 进行中 / 待审核, and NEVER written as 已完成 (I6).
+      4. Claim cleanup        - only this worker's matching claim is removed;
          items / blocked / policy are copied verbatim (I1).
-      4. Re-execution guard   - ledger_blocks() stays True and gate_decision()
+      5. errors.md            - ONE append-only audit line, explicitly NOT a
+         new failure: counts_toward_breaker=False, never increments
+         consecutive_failures, never triggers the 3-strike circuit breaker (I9).
+      6. Re-execution guard   - ledger_blocks() stays True and gate_decision()
          still returns recovered_after_failed, never "execute".
     """
     stamp = at or now_iso()
@@ -1129,6 +1185,20 @@ def recovered_failed_closeout_plan(
     else:
         status_action, status_text = "not_applicable", task_text
 
+    # (5) errors.md - ONE append-only audit line, deduplicated by exact line.
+    # It records the CLOSEOUT, not a new task failure: I9 says a failure is
+    # recorded once and never retried, so this must not increment
+    # consecutive_failures or trip the 3-strike circuit breaker.
+    existing_errors = errors_text or ""
+    errors_line = (
+        f"- {stamp} | task={path} | worker={worker} | "
+        f"run_id={run_id or '-'} | reason=recovered_after_failed_closed: "
+        f"台账已有 failed 记录，本次仅收尾，不重跑任务正文\n"
+    )
+    errors_changed = errors_line not in existing_errors
+    errors_content = (existing_errors.rstrip("\n") + "\n" + errors_line
+                      if errors_changed else existing_errors)
+
     writes = []
     if status_action == "set_failed_terminal":
         writes.append({"path": path, "content": status_text, "sha": "task_file"})
@@ -1138,6 +1208,9 @@ def recovered_failed_closeout_plan(
     if claim_removed:
         writes.append({"path": f"{STATE_DIR}/queue.json",
                        "content": write_json_payload(queue_after), "sha": "queue_file"})
+    if errors_changed:
+        writes.append({"path": "errors.md", "content": errors_content,
+                       "sha": "errors_file", "append_only": True})
 
     text_for_gate = status_text if status_text is not None else "状态：失败（原因）\n"
     return {
@@ -1149,6 +1222,10 @@ def recovered_failed_closeout_plan(
         "claim_cleanup": {"action": claim_action, "removed": claim_removed,
                           "value": queue_after},
         "status": {"action": status_action, "text": status_text},
+        "errors": {"append": errors_changed, "line": errors_line,
+                   "content": errors_content,
+                   "counts_toward_breaker": False,
+                   "reason": "audit_only_not_a_new_failure"},
         "writes": writes,
         "reexecution_blocked": (
             ledger_blocks(ledger, path, blob_sha)

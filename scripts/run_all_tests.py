@@ -21,15 +21,19 @@ MODULES = (
     "ai_team_recovery_test",       # 24 - lease, recovery candidates, idempotency
     "pr6_offline_audit_test",      # 16 - shipped contract + local git replay
     "ai_team_remediation_test",    # 18 - isolation, heartbeat, recovery replay
-    "ai_team_round3_test",         # 29 - original-snapshot CAS + round-3 fixes
+    "ai_team_round3_test",         # 33 - original-snapshot CAS + round-3 fixes
+    "ai_team_acceptance_test",     # 17 - official C1-C5 contracts + reverse control
 )
 
+# Module counts are NEVER hardcoded in the runner: suite.countTestCases() is
+# the single source of truth, so adding a test honestly changes TOTAL.
 CONCURRENCY_TESTS = (
     "ai_team_poll_test.ProducerConsumerConcurrency",
     "ai_team_recovery_test.ConcurrentConflict",
     "pr6_offline_audit_test.IsolatedConcurrency",
     "ai_team_remediation_test.IsolatedRuntimeReplay.test_concurrent_claims_have_exactly_one_winner",
     "ai_team_round3_test.OriginalSnapshotCAS",
+    "ai_team_acceptance_test.OfficialC3Lease.test_simultaneous_starters_are_resolved_by_original_snapshot_cas",
 )
 
 
