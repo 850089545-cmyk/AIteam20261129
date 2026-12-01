@@ -1,10 +1,18 @@
 {
-  "version": 2,
+  "version": 3,
   "policy": "One entry per executed (path, blob_sha). Written by the WorkBuddy hourly automation AFTER a successful result commit. The poll script skips any pair already present here.",
   "items": [
     {
       "path": "tasks/zz-selftest-e2e.md",
       "blob_sha": "1ba104f554b3e2fd7631a99252e60742e7100a9c"
+    },
+    {
+      "path": "tasks/zz-selftest-prompt-v2.md",
+      "blob_sha": "563fd3cf1f84d5efb5be874f4642affdaa362777",
+      "executed_at": "2026-11-30T08:13:00Z",
+      "worker": "workbuddy-hourly-01",
+      "result": "results/zz-selftest-prompt-v2-20261130T081300Z.md",
+      "status": "executed"
     }
   ]
 }
