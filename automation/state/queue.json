@@ -1,9 +1,16 @@
 {
-  "version": 23,
-  "generated_at": "2026-12-01T12:22:00Z",
+  "version": 24,
+  "generated_at": "2026-12-01T07:30:00Z",
   "items": [],
   "blocked": [],
-  "claims": [],
+  "claims": [
+    {
+      "path": "tasks/zz-selftest-claim-recovery.md",
+      "blob_sha": "69161cee42d412d9e97582fb09462f265a7a6dd7",
+      "worker": "workbuddy-hourly-01",
+      "claimed_at": "2026-12-01T20:00:00Z"
+    }
+  ],
   "policy": {
     "owner": "WorkBuddy",
     "status": [
