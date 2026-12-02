@@ -130,6 +130,139 @@ class StateOfRecordContract(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# F6 contract assertions (GPT-WB-20261202-17, audited plan §3.2-§3.4)
+# ---------------------------------------------------------------------------
+class F6ContractAssertions(unittest.TestCase):
+    """CONFIG 8-site annotations + observation freshness + refresh rules.
+
+    NOTE (honest labeling, per audited plan §3.3): the observation-freshness
+    assertion below is time-dependent BY DESIGN - it fails once
+    state_of_record.json observations are older than 24h, forcing a refresh
+    under GPT dispatch authorization before merge. Wiring this v2.4 suite
+    into CI is a separate pending authorization (D8); until wired, it runs
+    wherever the v2.4 suite is executed.
+    """
+
+    MARKER = "[F6-订正 2026-12-02]"
+
+    def _config(self) -> str:
+        return (REPO / "automation/CONFIG.md").read_text(encoding="utf-8")
+
+    def test_config_carries_exactly_nine_f6_annotations(self):
+        # 8 stale-claim sites + 1 top-block "唯一当前生效口径" downgrade = 9.
+        text = self._config()
+        self.assertEqual(text.count(self.MARKER), 9)
+
+    def test_each_of_the_eight_stale_claims_is_annotated_in_place(self):
+        text = self._config()
+        lines = text.splitlines()
+        annotated = [
+            # (1)(2) meta-mentions in the v2.3 top block:
+            ("此处「未部署」为元引用",
+             "「测试分支 / 未部署 / 需另行授权 / f119c49」"),
+            ("此处「未部署」为元引用", "部署前快照"),
+            # (4) v2.3 undeployed claim in the C4 status block:
+            ("此处「v2.3 未部署」表述已过期", "**v2.3 未部署**：现有每小时自动化"),
+            # (5) AUTOMATION_PROMPT_V23_FULL.md undeployed claim:
+            (self.MARKER, "（完整、可独立运行、未部署）"),
+            # (6) §10 implementation status:
+            ("此行「未部署」表述已过期", "均为**未部署**文档"),
+            # (7) §11 C4 table row:
+            ("此格「v2.3 未部署」表述已过期", "v2.3 未部署，**C4 不标记最终通过**"),
+        ]
+        for marker_snippet, anchor in annotated:
+            for line in lines:
+                if anchor in line:
+                    self.assertIn(marker_snippet, line,
+                                  f"anchor {anchor!r} lacks its F6 annotation")
+                    break
+            else:
+                self.fail(f"anchor not found: {anchor!r}")
+        # (3) the title itself cannot be edited; its annotation must be an
+        # standalone comment line immediately following it:
+        idx = next(i for i, l in enumerate(lines)
+                   if "# 方案 A 配置说明（v2.3｜测试分支｜未部署）" in l)
+        following = [l for l in lines[idx + 1:idx + 3] if l.strip()]
+        self.assertTrue(following and self.MARKER in following[0]
+                        and following[0].lstrip().startswith("<!--"),
+                        "title annotation line missing right after the title")
+
+    def test_conclusion_line_corrects_zero_record_claim(self):
+        # Site (8): both「v2.3 未部署」and「真实运行零记录」are stale there -
+        # main schedule runs happened (all zero-write) per state_of_record.
+        text = self._config()
+        line = next(l for l in text.splitlines()
+                    if "C4 仅为阶段性交付、v2.3 未部署、真实运行零记录" in l)
+        self.assertIn(self.MARKER, line)
+        self.assertIn("真实运行零记录」", line)
+        self.assertIn("全部零写入", line)
+
+    def test_accurate_v24_undeployed_statement_is_left_untouched(self):
+        # Plan §3.2: line 8's "v2.4 未部署" is an ACCURATE statement - no
+        # annotation may be added there.
+        text = self._config()
+        line = next(l for l in text.splitlines() if "**v2.4 未部署**" in l)
+        self.assertNotIn(self.MARKER, line)
+
+    def test_v23_top_block_sole_source_claim_is_downgraded(self):
+        # Plan §3.1: the "唯一当前生效口径" sentence is living-document text
+        # and is annotated (not rewritten) down to a historical block.
+        text = self._config()
+        line = next(l for l in text.splitlines() if "唯一当前生效口径" in l)
+        self.assertIn(self.MARKER, line)
+        self.assertIn("历史口径块", line)
+        self.assertIn("state_of_record.json", line)
+
+    def test_state_of_record_observation_is_fresh_within_24h(self):
+        raw = (REPO / "automation/state/state_of_record.json").read_text(
+            encoding="utf-8")
+        sor = json.loads(raw)
+        observed = datetime.strptime(
+            sor["cron"]["observed_at"], "%Y-%m-%dT%H:%M:%SZ"
+        ).replace(tzinfo=timezone.utc)
+        age = datetime.now(timezone.utc) - observed
+        self.assertLess(
+            age, timedelta(hours=sor["cron"]["observation_freshness_max_hours"]),
+            "state_of_record.json observations are STALE (>24h). "
+            "Refresh required: WorkBuddy writes refreshed observations with a "
+            "new observed_at under explicit GPT dispatch authorization "
+            "(state_refresh_rules.tiers), then Muse is notified via patrol.")
+
+    def test_state_of_record_declares_refresh_rules(self):
+        sor = json.loads((REPO / "automation/state/state_of_record.json")
+                         .read_text(encoding="utf-8"))
+        rules = sor["state_refresh_rules"]
+        self.assertEqual(rules["staleness_threshold_hours"], 24)
+        tiers = {t["tier"] for t in rules["tiers"]}
+        self.assertEqual(tiers, {"routine-monitoring", "write-refresh",
+                                 "post-merge"})
+        routine = next(t for t in rules["tiers"]
+                       if t["tier"] == "routine-monitoring")
+        self.assertIn("read-only", routine["executor"])
+        write_tier = next(t for t in rules["tiers"] if t["tier"] == "write-refresh")
+        self.assertIn("GPT dispatch authorization", write_tier["executor"])
+        post = next(t for t in rules["tiers"] if t["tier"] == "post-merge")
+        self.assertIn("NOT fully forced", post["action"])
+        # Inspection record shape per audited plan §3.3:
+        for key in ("observed_at", "schedule_run_count",
+                    "schedule_conclusions", "queue_json_version",
+                    "workflow_blob_sha"):
+            self.assertIn(key, rules["inspection_record_shape"])
+
+    def test_zero_write_observation_fields_are_consistent(self):
+        sor = json.loads((REPO / "automation/state/state_of_record.json")
+                         .read_text(encoding="utf-8"))
+        cron = sor["cron"]
+        # The zero-write conclusion needs at least the audited 3 runs:
+        self.assertGreaterEqual(cron["observed_schedule_run_count"], 3)
+        self.assertGreater(len(cron["observed_schedule_run_numbers"]), 0)
+        self.assertIn("zero", cron["observed_zero_write_evidence"])
+        sha = cron["workflow_blob_sha"]
+        self.assertEqual(len(sha), 40)
+        int(sha, 16)  # must be a well-formed git blob sha
+
+
+# ---------------------------------------------------------------------------
 # CAS on review.json
 # ---------------------------------------------------------------------------
 class V24ReviewEnqueueCAS(unittest.TestCase):

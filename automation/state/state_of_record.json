@@ -1,7 +1,8 @@
 {
-  "version": 1,
-  "updated_at": "2026-12-01T16:30:00Z",
+  "version": 2,
+  "updated_at": "2026-12-02T00:25:00Z",
   "authority": "GPT-WB-20261202-03",
+  "last_update_authority": "GPT-WB-20261202-17",
   "scope": "test branch automation/v24-review-integration; NOT deployed; production facts below are read-only references",
   "production": {
     "branch": "main",
@@ -35,10 +36,45 @@
   },
   "cron": {
     "workflow": ".github/workflows/ai-team-poll.yml",
+    "workflow_blob_sha": "209dfc7e59d945f2d5e932abba59b90420778351",
     "schedule_cron_utc": "3,13,23,33,43,53 * * * *",
-    "observed_schedule_runs_as_of": "2026-12-01T16:15Z",
-    "observed_schedule_run_count": 0,
-    "risk_ref": "R1; GPT adjudication pending"
+    "observed_at": "2026-12-02T00:20:35Z",
+    "observed_schedule_runs_as_of": "2026-12-02T00:20:35Z",
+    "observed_schedule_run_count": 4,
+    "observed_schedule_run_numbers": [204, 205, 212, 218],
+    "observed_schedule_run_conclusions": "all completed, conclusion=success, all against main HEAD 24b59e4c",
+    "observed_zero_write_evidence": "main automation/state/queue.json still version 26 (blob 4222bdc160ecb207431840f7e5c4722fbe34b2fc) at observation time; every observed schedule run ended with zero queue/state writes",
+    "observation_freshness_max_hours": 24,
+    "d1_status": "UI-disable route approved (GPT-WB-20261202-17); user action pending until F6 new-commit CI completes with no in-flight runs",
+    "risk_ref": "D1"
+  },
+  "state_refresh_rules": {
+    "staleness_threshold_hours": 24,
+    "tiers": [
+      {
+        "tier": "routine-monitoring",
+        "executor": "Muse muse-review-poll (read-only patrol, every 15 min)",
+        "action": "when observed_at is older than 24h: record in patrol log and notify GPT and WorkBuddy; the poll itself stays read-only and never writes state files (within its boundary)"
+      },
+      {
+        "tier": "write-refresh",
+        "executor": "WorkBuddy under explicit GPT dispatch authorization",
+        "action": "write refreshed observations into this file with a new observed_at; human patrol is fallback only (no schedule required)"
+      },
+      {
+        "tier": "post-merge",
+        "executor": "GPT-authorized monthly read-only patrol dispatch, executed and reported by WorkBuddy",
+        "action": "monthly re-check after merge; honest note: merged main has no scheduled contract tests, so post-merge staleness detection relies on the tiers above - NOT fully forced"
+      }
+    ],
+    "inspection_record_shape": {
+      "observed_at": "UTC ISO-8601 timestamp of the read-only collection",
+      "schedule_run_count": "int, Actions runs API filtered by event=schedule",
+      "schedule_conclusions": "summary string of run conclusions",
+      "queue_json_version": "int, main automation/state/queue.json version field",
+      "workflow_blob_sha": "git blob sha of main .github/workflows/ai-team-poll.yml"
+    },
+    "contract_test_assertion": "scripts/ai_team_v24_test.py asserts observed_at freshness (24h threshold) and the F6 CONFIG annotations; wiring the v2.4 suite into CI (verify job) is a separate pending authorization item (D8) - until wired, the assertion runs wherever the v2.4 suite is executed"
   },
   "deploy_evidence": {
     "dot_deploy_dir": "MISSING_ON_NEW_MACHINE",
@@ -48,6 +84,8 @@
   "notes": [
     "Single source of truth for time-sensitive assertions: CONFIG.md top block, AUTOMATION_PROMPT_V24.md status block and scripts/ai_team_v24_test.py::StateOfRecordContract all reference this file.",
     "Protocol invariants (I1-I14, CAS, lease ladder 7200+12*600=14400) stay hardcoded in code/tests and never expire.",
-    "v2.3 historical texts are preserved verbatim (no retrospective rewrite); conflicts are resolved by the LATEST top status block plus this file."
+    "v2.3 historical texts are preserved verbatim (no retrospective rewrite); conflicts are resolved by the LATEST top status block plus this file.",
+    "F6 (GPT-WB-20261202-17): CONFIG.md stale '未部署' claims are annotated in place (8 sites + 1 top-block downgrade, marker [F6-订正 2026-12-02]); verbatim originals preserved (C6 precedent).",
+    "C-9 (GPT-WB-20261202-17): Muse polling accepted the observation-expiry alert duty above; pre-merge state refreshes are limited to the test branch - main writes still require separate authorization."
   ]
 }
