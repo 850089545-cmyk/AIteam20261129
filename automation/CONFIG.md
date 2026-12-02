@@ -77,7 +77,7 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 四个写入点均必须以**读屏障时读到的原始快照 blob sha** 做 CAS，**严禁在写屏障阶段重读当前 sha 顶替**：
 
 | 写入方 | 写入对象 | CAS 依据 | 冲突时 |
-|---|---|---|
+|---|---|---|---|
 | 生产者 | `queue.json` 的 `items` / `blocked` / `version` | 队列 blob sha + `--expect-revision` | 放弃本轮，下一轮重读，不重试 |
 | 消费者领取 / 续租 / 接管 / 清 claim | `queue.json` 的 `claims` / `version` | 队列原始快照 blob sha（HTTP 409） | 放弃本轮，下一轮重读，不重试 |
 | 消费者状态变更 | `tasks/*.md` 状态字段 | 任务文件原始快照 blob sha（HTTP 409） | 放弃，不覆盖已变更的状态 |
