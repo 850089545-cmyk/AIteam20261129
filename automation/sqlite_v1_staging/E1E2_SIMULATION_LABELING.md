@@ -1,7 +1,8 @@
-# E1/E2 插桩副本差异清单与证据效力分级标注（GPT-WB-20261202-18 / S4）
+# E1/E2 插桩副本差异清单与证据效力分级标注（GPT-WB-20261202-18 / S4；GPT-WB-20261202-19 / E8 增补）
 
 > **授权第 S4 点的落地文档**：E1/E2 必须明确区分故障窗口、`delay_hook` 必须是有效注入点。
 > 本文件随 E1–E8 证据一并提交，供 Muse 复审核对被测副本与真实冻结模块的差异。
+> **第三批增补（GPT-WB-20261202-19）**：新增 §8 E8 写失败三子用例的证据效力分级标注。
 
 ## 1. 证据效力分级总表
 
@@ -9,7 +10,8 @@
 |---|---|---|---|
 | E1（`BEGIN IMMEDIATE`→`INSERT` 窗口崩溃） | **插桩副本**（分叉路径 A） | `mechanism-simulation-instrumented-copy` | 只证明事务机制正确性：窗口内 kill -9 后无部分状态残留。**不是**生产宿主崩溃测试 |
 | E2（`INSERT`→`COMMIT` 窗口崩溃） | **插桩副本**（分叉路径 B） | `mechanism-simulation-instrumented-copy` | 同上 |
-| E3–E8、重建演练、Job B | **真实冻结模块**（`frozen_ref/review_auth_ed25519.py::PersistentStore`，SHA `61655d32…`） | `evidence-grade-real-module` | 直接导入真实模块，真实表 `nonces`/`idem`，`synchronous=FULL` |
+| E3–E7、E8a、重建演练、Job B | **真实冻结模块**（`frozen_ref/review_auth_ed25519.py::PersistentStore`，SHA `61655d32…`） | `evidence-grade-real-module` | 直接导入真实模块，真实表 `nonces`/`idem`，`synchronous=FULL`（E8a 的只读故障为真实 SQLite `query_only` 路径） |
+| E8b（ENOSPC 隔离模拟） | 真实冻结模块 + **模拟物理成因** | `mechanism-simulation-fault-injected` | 错误类别与失败语义是**真实 SQLite `SQLITE_FULL`**（`OperationalError: database or disk is full`）；仅物理成因（磁盘空间）以 `PRAGMA max_page_count` 在隔离的 ~20 KB 测试库内模拟，宿主磁盘从不填满；该模拟需临时切换 `journal_mode=DELETE`（仅此隔离测试库，生产为 WAL） |
 
 ## 2. E1/E2 故障窗口区分（S4 核心）
 
@@ -67,4 +69,16 @@ Muse 裁定原脚本 E1/E2 走同一代码路径（子进程总在 `INSERT` 后�
 
 ## 7. 快照规范暂定声明
 
-每小时 1 次、保留 31 份（24 小时 + 7 日）为 **C-4 暂定规范**，本轮授权明示**不代表批准生产部署或接受重放风险**。证据 JSON 顶层 `snapshot_policy_note` 字段固化此声明。
+每小时 1 次、保留 31 份（24 小时 + 7 日）为 **C-4 暂定规范**，本轮授权明示**不代表批准生产部署或接受重放风险**。
+
+**订正（GPT-WB-20261202-19 / M2、R-D3）**：本文件 §7 原文声称「证据 JSON 顶层 `snapshot_policy_note` 字段固化此声明」——该字段在 `evidence.json` 中**实际不存在**，属文档与实现不一致。订正后的事实：该暂定声明记录于暂存目录 `README.md` §4.1 末段与 workflow 文件头注释，证据 JSON 中无对应字段。本轮不新增该字段（避免为对齐文字而注入未验证元数据）；如需机器可读字段，列入后续维护清单。
+
+## 8. E8 写失败三子用例的证据效力分级（GPT-WB-20261202-19 / R-E8a、R-E8b）
+
+| 子用例 | 被测对象 | evidence_grade | 效力与边界 |
+|---|---|---|---|
+| E8a 只读写失败 | 真实 `register_nonce` + 真实 SQLite `query_only` | `evidence-grade-real-module` | 异常逃逸、无已接受状态、无部分提交；保留自第二批 |
+| E8b ENOSPC 隔离模拟 | 真实 `register_nonce` + 真实 SQLite `SQLITE_FULL`（物理成因模拟） | `mechanism-simulation-fault-injected` | `OperationalError: database or disk is full` 为 SQLite 真实错误类别；填充写入与探测写入均被拒绝、种子行完好、完整性 ok、解除上限后可继续写入。**不是**真实宿主磁盘满；`max_page_count` 机制需隔离库临时 `journal_mode=DELETE` |
+| E8c 调用层 rejected 映射 | **测试调用层包装器** `harness_caller_register_nonce` | `test-harness-caller-contract` | 显式代码契约（非文字主张）：`True→accepted`；`False/IntegrityError→rejected(duplicate)`；**任何其他 `sqlite3.Error→rejected(write_failure_fail_closed)`**；4 场景（重复/新 nonce/只读/ENOSPC）实测映射匹配 |
+
+**测试调用层契约 ≠ 生产调用层（不得混淆）**：E8c 的包装器是**测试专有代码**，仅证明「若调用方按此契约包装，则任何写失败都会映射为结构化 rejected」。**未来生产调用层**（生产接收端如何包装 `register_nonce`）是另一项尚未授权、尚未实现的工作（属第 3 批 C-5 范围）；本验证不以测试包装器冒充生产实现，生产调用层行为在本轮**未被验证**。

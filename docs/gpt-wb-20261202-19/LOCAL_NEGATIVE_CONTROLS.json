@@ -1,0 +1,64 @@
+{
+  "purpose": "S2 reverse validation + M1 regression: empty/corrupt/wrong/truncated/old-schema snapshots MUST fail Job B with explicit FAIL evidence and a nonzero exit, never silently, never crash-without-report",
+  "authorization": "GPT-WB-20261202-19",
+  "run": {
+    "run_id": "local-20261202T024116Z",
+    "run_event": "manual-local",
+    "commit_sha": "local-uncommitted",
+    "repository": "n/a-local",
+    "python_version": "3.13.14",
+    "sqlite_version": "3.53.1",
+    "platform": "win32",
+    "expected_base_commit": "e006e1523f5589a8a393435259b96e9ffc099a93"
+  },
+  "generated_at": "2026-12-02T02:41:16Z",
+  "cases": [
+    {
+      "case": "empty-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "corrupt-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "wrong-data-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "truncated-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "old-schema-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "valid-control",
+      "expected": "PASS",
+      "actual_fail": false,
+      "passed": true,
+      "detail": "failed checks=0/3"
+    }
+  ],
+  "summary": {
+    "total": 6,
+    "passed": 6,
+    "failed": 0
+  }
+}

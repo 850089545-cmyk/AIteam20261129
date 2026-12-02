@@ -1,9 +1,25 @@
 # SQLite V1 isolation validation workflow (STAGING ONLY - NOT ACTIVE).
-# Authorization: GPT-WB-20261202-18 (second remediation batch, S1-S8).
-# Base: 8dba29d882b807ecf7af265c5243c21ed404c326
+# Authorization: GPT-WB-20261202-18 (second remediation batch, S1-S8);
+#                GPT-WB-20261202-19 (third batch: R-D2 path clarification).
+# Base: e006e1523f5589a8a393435259b96e9ffc099a93
 # This file lives OUTSIDE .github/workflows/ and is therefore NOT registered
-# by GitHub. Activating it requires a GPT-adjudicated single-file commit to
-# main (workflow_dispatch registration constraint) - see README.md section 2.
+# by GitHub.
+#
+# R-D2 CLARIFICATION - exactly TWO MUTUALLY EXCLUSIVE activation paths
+# (never both; neither authorizes the other):
+#   Path (i)  MAIN SINGLE-FILE: commit this file alone to the production
+#             repo's main under .github/workflows/ (requires its own GPT
+#             adjudication; rollback = delete the file). This file's header
+#             then serves as the production workflow header.
+#   Path (ii) INDEPENDENT REPO: copy the whole staging directory into a new
+#             standalone repo `sqlite-v1-validation` (design:
+#             docs/gpt-wb-20261202-18/INDEPENDENT_TEST_REPO_DESIGN.md;
+#             repo creation AND execution each require separate GPT
+#             authorization, P-C5). In that repo the checkout paths differ,
+#             so the script paths in the steps below must be adjusted to the
+#             standalone layout at import time.
+#   Choosing one path ABANDONS the other for this workflow. See README.md
+#   section 2 (workflow_dispatch default-branch registration constraint).
 #
 # S1 FIX: the former step `sqlite3 build/v1/validated.db ".backup ...snapshot.db"`
 # referenced a path the injector never writes to out-dir; sqlite3 CLI silently

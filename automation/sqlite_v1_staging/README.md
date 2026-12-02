@@ -1,17 +1,22 @@
-# SQLite V1 隔离验证 — 暂存材料（GPT-WB-20261202-18 第二批整改）
+# SQLite V1 隔离验证 — 暂存材料（GPT-WB-20261202-18 第二批整改；GPT-WB-20261202-19 第三批增补）
 
 > **状态：仅暂存待审，未激活、未执行、未上云。**
 > 本目录文件是 GPT-WB-20261202-17 准备的暂存材料，经 Muse 最终报告
 > `AUDIT_17A_SUPPLEMENTARY_FINAL.md`（commit `e89e182e`）S1–S8 裁定后，由
-> **GPT-WB-20261202-18** 授权第二批整改。**整改基准 `8dba29d8`，实施前已核验远端 HEAD 仍为该值。**
+> **GPT-WB-20261202-18** 授权第二批整改（基准 `8dba29d8`，实施前已核验远端 HEAD）；再经 Muse
+> 验收报告 `AUDIT_18A_BATCH2_ACCEPTANCE.md`（commit `0bad4e4d`）裁定后，由
+> **GPT-WB-20261202-19** 授权第三批定向整改（基准 `e006e152`，实施前已核验远端 HEAD 仍为该值）。
 > **本目录不在 `.github/workflows/` 内，GitHub 不会注册或触发其中任何 workflow；执行须待 Muse 复审通过 + GPT 后续指令。**
 
 ## 1. 授权与裁决状态
 
 - 授权链：GPT-WB-20261202-14（方案）→ Muse 审核 → GPT-WB-20261202-16（修订）→ Muse 差异审核通过 →
   GPT-WB-20261202-17（第一批执行，停止执行并上报）→ Muse 最终报告 `e89e182e`（S1–S8）→
-  **GPT-WB-20261202-18（第二批整改，本轮）**。
-- 本轮授权边界（原文内化）：仅测试分支暂存材料与书面设计；不修改真实冻结功能模块；不修改已验收 F6；
+  GPT-WB-20261202-18（第二批整改）→ Muse 验收报告 `0bad4e4d`（7 满足 + S3/S5 部分满足；E8 缺口；P-C1–P-C5）→
+  **GPT-WB-20261202-19（第三批定向整改，本轮）**。
+- 第三批整改范围：R-S3（S3 证据表述降级，同一性标准 = 07-report 已审核原件）；R-E8a/E8b（ENOSPC 隔离模拟 + rejected 映射）；
+  P-C1–P-C5（独立仓库设计补强）；M1（失败报告）；R-D1–R-D3 与 M2/M6 文字及字段订正。
+- 第二批授权边界（原文内化）：仅测试分支暂存材料与书面设计；不修改真实冻结功能模块；不修改已验收 F6；
   不修改 main、不合并 PR #7；不创建独立测试仓库、不启动云端 SQLite；不启动 D4、不接 Gmail、不购买服务。
 - D8 文字问题、`risk_ref` 说明、`queue_json_version` 字段、CI 动态统计列入后续维护清单，本轮不单独修改。
 
@@ -42,9 +47,9 @@
 |---|---|---|
 | S1 | workflow 的 `.backup` 引用脚本从不写入的 `validated.db`，静默创建空库并覆写真实快照 | 删除该步骤；快照由注入脚本以 VACUUM INTO 产出；新增 S1 门禁（非空 + 真实表结构 + 精确 5 行），空/错快照必然红 |
 | S2 | Job B V1–V3 恒真（V1 `n>=0`、V2 接受任一结果、V3 字面 `True`） | 改为可伪断言：V1 精确行数+SHA+表结构+完整性；V2 已知 nonce 拒重放 + 未知 nonce 接受 + idem 命中拒绝 + 行数约束；V3 观测 nonce 集合精确匹配；`--negative-controls` 证明空/损坏/错数据/截断四类坏快照均 FAIL |
-| S3 | 所谓"冻结代码原样"从不引用真实模块，自造表名 `nonce_store`/`idem_store`、无 `synchronous=FULL` | `frozen_ref/` SHA 锁定逐字节副本，`from review_auth_ed25519 import PersistentStore` 直接导入；运行期断言真实表 `nonces`/`idem` 列名与 `synchronous=2(FULL)`；E1/E2 之外全部为真实模块证据 |
+| S3 | 所谓"冻结代码原样"从不引用真实模块，自造表名 `nonce_store`/`idem_store`、无 `synchronous=FULL` | `frozen_ref/` SHA 锁定逐字节副本，`from review_auth_ed25519 import PersistentStore` 直接导入；运行期断言真实表 `nonces`/`idem` 列名与 `synchronous=2(FULL)`；E1/E2 之外全部为真实模块证据。**同一性标准（R-S3 订正，GPT-WB-20261202-19）**：与 07-report 分支已审核原件逐字节一致；**原始本地出处未获独立核实**，完整说明见 `docs/gpt-wb-20261202-19/S3_EVIDENCE_CORRECTION.md` |
 | S4 | E1/E2 走同一代码路径，E1 窗口从未行使；`delay_hook` 为死代码 | 子进程按 `window` 参数分叉：E1 在 `BEGIN IMMEDIATE`→`INSERT`、E2 在 `INSERT`→`COMMIT`；enter/armed 双 marker 实测延迟 ≥0.8×delay 才 SIGKILL，证明 hook 有效注入点 |
-| S5 | E3–E6/E8 缺失、编号与判据错位 | 按冻结方案原文编号补齐：E3 COMMIT 后崩溃、E4 正常重启、E5/E6 8 进程争用、E7 旧快照、E8 写失败 fail-closed；另附 REBUILD 演练 |
+| S5 | E3–E6/E8 缺失、编号与判据错位 | 按冻结方案原文编号补齐：E3 COMMIT 后崩溃、E4 正常重启、E5/E6 8 进程争用、E7 旧快照、E8 写失败 fail-closed；另附 REBUILD 演练。**第三批增补（R-E8a/E8b）**：E8 拆为 E8a（只读，保留）/ E8b（ENOSPC 隔离模拟，真实 SQLITE_FULL，宿主磁盘不填满）/ E8c（测试调用层显式 rejected 映射并实测，**非生产调用层**）；M1：Job B 异常一律转为显式 FAIL 证据 + 非零退出 + 必写 evidence.json（新增旧表结构反向控制场景） |
 | S6 | E7 告警为预设 dict 字面量 | 告警由真实观测集合差集生成（`forgotten`/`retained` + 快照 SHA）；另设"无损失"对照组，证明无遗忘时不产生告警（非硬编码） |
 | S7 | 快照机制不一致（`VACUUM INTO` 与 `.backup`） | 统一为 `VACUUM INTO`（选型依据见 §4.1）；workflow 不再出现 `.backup` |
 | S8 | 独立测试仓库书面设计缺失 | `docs/gpt-wb-20261202-18/INDEPENDENT_TEST_REPO_DESIGN.md`（代码 SHA 锁定、跨运行快照恢复、权限、费用控制、数据隔离、证据追溯） |

@@ -2,9 +2,29 @@
 # -*- coding: utf-8 -*-
 """SQLite V1 isolation validation - REAL frozen module verification + fault injection.
 
-Authorization : GPT-WB-20261202-18 (second remediation batch, Muse final report S1-S8).
-Base          : 8dba29d882b807ecf7af265c5243c21ed404c326
+Authorization : GPT-WB-20261202-19 (third targeted remediation batch, Muse report 0bad4e4d).
+Prior batch   : GPT-WB-20261202-18 (S1-S8), base 8dba29d882b807ecf7af265c5243c21ed404c326.
 Status        : STAGING for Muse review - execution NOT authorized (no cloud runner).
+
+Third-batch additions (R-E8a/R-E8b, M1, P-C4, M6; see docs/gpt-wb-20261202-19/):
+  E8a read-only write failure (kept, real-module evidence).
+  E8b ENOSPC ISOLATED simulation: a sqlite3 progress-handler fault injects
+      OperationalError 'database or disk is full' at the SQLite write layer -
+      the host disk is NEVER actually filled. No erroneous acceptance, no
+      partial commit, DB usable again after the fault is removed.
+  E8c explicit test-harness caller mapping: any non-True outcome (False,
+      IntegrityError, ANY other sqlite3.Error) maps to a structured REJECTED
+      result and is actually verified. This wrapper is TEST HARNESS ONLY and
+      is explicitly NOT the future production caller layer (which is a
+      separate, not-yet-authorized work item).
+  M1  Job B never crashes without a report: schema/count queries are guarded,
+      per-check exceptions become explicit FAIL evidence, evidence.json is
+      always written, exit code stays nonzero.
+  P-C4 evidence.json records ACTUAL run facts (run_id, event, commit SHA,
+      Python/SQLite/platform versions, snapshot SHA-256) - no hardcoded
+      aspiration values. expected_base_commit is a cross-check constant whose
+      update responsibility is documented in the design doc.
+  M6  dead helper removed.
 
 S1-S8 remediation implemented here (see docs/gpt-wb-20261202-18/S1_S8_REMEDIATION_MATRIX.md):
   S1  No workflow-side sqlite3 ".backup" on a path the injector never writes.
@@ -71,7 +91,7 @@ from review_auth_ed25519 import PersistentStore  # noqa: E402
 
 FROZEN_REAL_SHA256 = "61655d32621dbceb349746567fd340ec7a77307afd6022e03447bb89b5cb99aa"
 FROZEN_DEP_SHA256 = "638822e892b8999fb917dd510a9add3680458aa24ba3b79a37c579ea2ab15d14"
-BASE_COMMIT = "8dba29d882b807ecf7af265c5243c21ed404c326"
+BASE_COMMIT = "e006e1523f5589a8a393435259b96e9ffc099a93"  # expected base; cross-check only (P-C4)
 SNAPSHOT_MECHANISM = "VACUUM INTO"
 
 TEST_SECRET = "sqlite-v1-synthetic-test-secret-NOT-A-PRODUCTION-KEY"
@@ -149,6 +169,39 @@ def table_columns(path: Path) -> dict:
         return out
     except sqlite3.Error:
         return {"nonces": [], "idem": []}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def run_metadata() -> dict:
+    """P-C4: ACTUAL run facts for evidence.json - never hardcoded aspirations.
+
+    On GitHub Actions these come from the runner environment (GITHUB_*);
+    locally they are explicitly marked local. expected_base_commit is a
+    cross-check constant only; its update responsibility is documented in
+    docs/gpt-wb-20261202-19 (design doc P-C4 section).
+    """
+    return {
+        "run_id": os.environ.get("GITHUB_RUN_ID") or f"local-{NOW.strftime('%Y%m%dT%H%M%SZ')}",
+        "run_event": os.environ.get("GITHUB_EVENT_NAME") or "manual-local",
+        "commit_sha": os.environ.get("GITHUB_SHA") or "local-uncommitted",
+        "repository": os.environ.get("GITHUB_REPOSITORY") or "n/a-local",
+        "python_version": sys.version.split()[0],
+        "sqlite_version": sqlite3.sqlite_version,
+        "platform": sys.platform,
+        "expected_base_commit": BASE_COMMIT,
+    }
+
+
+def safe_scalar(path: Path, sql: str, params=()):
+    """M1: count/lookup helpers NEVER crash the report - None on any error."""
+    conn = None
+    try:
+        conn = sqlite3.connect(path)
+        return conn.execute(sql, params).fetchone()[0]
+    except sqlite3.Error:
+        return None
     finally:
         if conn is not None:
             conn.close()
@@ -235,17 +288,6 @@ def wait_kill(proc, marker: Path, timeout: float = 15.0) -> None:
     if proc.poll() is None:
         proc.kill()  # SIGKILL on Linux runner / TerminateProcess on Windows
     proc.wait(timeout=10)
-
-
-def joined_child(code: str, argv: list, timeout: float = 30.0):
-    proc = subprocess.Popen([sys.executable, "-c", code] + argv,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-    return proc.returncode
 
 
 class Case:
@@ -484,32 +526,211 @@ def e7_stale_restore_observed(tmp: Path) -> dict:
             "no_loss_control_alert": fresh_alert}
 
 
-def e8_write_failure_failclosed(tmp: Path) -> dict:
-    db = tmp / "e8.db"
+def e8a_write_failure_readonly_failclosed(tmp: Path) -> dict:
+    """Read-only path (kept from batch 18): query-only DB must fail closed."""
+    db = tmp / "e8a.db"
     store = open_store(db)
-    assert store.register_nonce(synth_nonce(300), KID, "tasks/synth-e8.md", 1) is True
-    snap = tmp / "e8-snap.db"
+    assert store.register_nonce(synth_nonce(300), KID, "tasks/synth-e8a.md", 1) is True
+    snap = tmp / "e8a-snap.db"
     make_snapshot(store, snap)
+    store.close()
 
-    bad = tmp / "e8-readonly.db"
+    bad = tmp / "e8a-readonly.db"
     shutil.copyfile(snap, bad)
     reader = open_store(bad)          # open while still writable
-    os.chmod(bad, 0o444)              # then simulate read-only / full disk
+    os.chmod(bad, 0o444)              # then simulate read-only
     reader._conn().execute("PRAGMA query_only=1")
     probe = synth_nonce(301)
     outcome, escaped = None, None
     try:
-        outcome = reader.register_nonce(probe, KID, "tasks/synth-e8.md", 1)
+        outcome = reader.register_nonce(probe, KID, "tasks/synth-e8a.md", 1)
     except sqlite3.Error as exc:
         escaped = type(exc).__name__ + ": " + str(exc)
     finally:
         os.chmod(bad, 0o644)
     no_accepted = reader.nonce_seen(probe) is False
     ok = (outcome is not True) and (escaped is not None) and no_accepted
-    detail = (f"query-only DB -> raw sqlite error={escaped}; harness caller contract "
-              "maps any non-IntegrityError to rejection; no accepted state")
+    detail = (f"query-only DB -> raw sqlite error={escaped}; no accepted state, "
+              "no partial commit")
     reader.close()
     return {"ok": ok, "detail": detail, "raw_outcome": str(outcome), "raw_exception": escaped}
+
+
+class EnospcFault:
+    """R-E8a: ENOSPC ISOLATED simulation via SQLite's own SQLITE_FULL path.
+
+    Mechanism: cap the isolated TEST database with `PRAGMA max_page_count`,
+    fill the pages with large rows until allocation fails, so the next write
+    that needs a new page raises the GENUINE SQLite error
+    `OperationalError: database or disk is full` (SQLITE_FULL) - the same
+    error class a real disk-full produces. The host disk is NEVER filled:
+    the fault is confined to one ~20 KB synthetic test file.
+
+    Honest labeling: max_page_count requires rollback-journal mode
+    (`PRAGMA journal_mode=DELETE` is switched for this isolated test DB only;
+    production runs WAL). The error class and the store's failure semantics
+    are the real ones; the physical cause is simulated.
+    """
+
+    def __init__(self, store: PersistentStore):
+        self.conn = store._conn()
+        self.conn.execute("PRAGMA journal_mode=DELETE")  # isolated test DB only
+        page_count = self.conn.execute("PRAGMA page_count").fetchone()[0]
+        self.conn.execute(f"PRAGMA max_page_count={page_count}")  # no growth allowed
+
+    def exhaust(self) -> str:
+        """Fill pages with large rows until a write fails; return the raw error."""
+        big = "x" * 3500
+        for i in range(64):
+            try:
+                if self.conn.execute(
+                    "INSERT INTO nonces(nonce,kid,task,review_round,registered_at) "
+                    "VALUES(?,?,?,?,?)",
+                    (f"enospc-fill-{i}", KID, big, 1, 0.0),
+                ) is not None:
+                    self.conn.commit()
+            except sqlite3.Error as exc:
+                return type(exc).__name__ + ": " + str(exc)
+        return "no-failure (fill loop exhausted without SQLITE_FULL)"
+
+    def cleanup(self) -> None:
+        """Remove the cap and clear any transaction left open by the fault."""
+        self.conn.execute("PRAGMA max_page_count=1073741823")
+        self.conn.rollback()
+
+
+def e8b_enospc_isolated_failclosed(tmp: Path) -> dict:
+    """R-E8a: disk-full (ENOSPC) fault, isolated - host disk never filled.
+
+    The REAL register_nonce must not accept, must not leave a partial row,
+    and the DB must remain fully usable after the fault is removed.
+    Grade: mechanism-simulation (physical cause simulated; error class real).
+    """
+    db = tmp / "e8b.db"
+    store = open_store(db)
+    seed = synth_nonce(310)
+    assert store.register_nonce(seed, KID, "tasks/synth-e8b.md", 1) is True
+    fault = EnospcFault(store)
+    fill_error = fault.exhaust()
+    probe = synth_nonce(311)
+    big_task = "x" * 3500  # large task field forces new-page allocation
+    outcome, escaped = None, None
+    try:
+        outcome = store.register_nonce(probe, KID, big_task, 1)
+    except sqlite3.Error as exc:
+        escaped = type(exc).__name__ + ": " + str(exc)
+    probe_absent_during_fault = store.nonce_seen(probe) is False
+    seed_intact = store.nonce_seen(seed) is True
+    integrity_after_fault = integrity_ok(db)
+    fault.cleanup()
+    usable_after_fault = store.register_nonce(probe, KID, big_task, 1) is True
+    store.close()
+    is_disk_full = "disk is full" in (fill_error or "") and "disk is full" in (escaped or "")
+    ok = (outcome is not True and escaped is not None and is_disk_full
+          and probe_absent_during_fault and seed_intact
+          and integrity_after_fault and usable_after_fault)
+    detail = (f"ENOSPC fault (isolated, host disk never filled) -> fill write stopped "
+              f"with [{fill_error}]; probe write failed with [{escaped}]; probe NOT "
+              f"accepted during fault={probe_absent_during_fault}; seed row intact="
+              f"{seed_intact}; integrity ok after fault={integrity_after_fault}; DB "
+              f"fully usable after fault removed (probe accepted on retry)="
+              f"{usable_after_fault}")
+    return {"ok": ok, "detail": detail, "raw_outcome": str(outcome),
+            "raw_exception": escaped, "fill_stopped_by": fill_error,
+            "mechanism": "PRAGMA max_page_count cap -> genuine SQLite SQLITE_FULL"}
+
+
+def harness_caller_register_nonce(store: PersistentStore, nonce: str, kid: str,
+                                  task: str, round_: int) -> dict:
+    """R-E8b: the EXPLICIT test-harness caller mapping (code, not prose).
+
+    CONTRACT UNDER TEST (test layer only): every outcome of the real
+    register_nonce maps to exactly one structured status:
+      True                -> accepted
+      False / IntegrityError -> rejected (duplicate)
+      ANY other sqlite3.Error -> rejected (write_failure_fail_closed)
+    This wrapper is TEST HARNESS CODE. It is NOT the future production caller
+    layer; production mapping is a separate, not-yet-authorized work item.
+    """
+    try:
+        ok = store.register_nonce(nonce, kid, task, round_)
+    except sqlite3.IntegrityError as exc:
+        return {"status": "rejected", "reason": "duplicate",
+                "exception": type(exc).__name__ + ": " + str(exc)}
+    except sqlite3.Error as exc:
+        return {"status": "rejected", "reason": "write_failure_fail_closed",
+                "exception": type(exc).__name__ + ": " + str(exc)}
+    if ok is True:
+        return {"status": "accepted", "reason": None, "exception": None}
+    return {"status": "rejected", "reason": "duplicate", "exception": None}
+
+
+def e8c_caller_contract_rejected_mapping(tmp: Path) -> dict:
+    """R-E8b: actually VERIFY the explicit rejected mapping on 4 scenarios.
+
+    Grade: test-harness-caller-contract (NOT production caller evidence).
+    """
+    scenarios = []
+
+    # 1) duplicate nonce -> rejected/duplicate
+    db = tmp / "e8c-1.db"
+    s = open_store(db)
+    dup = synth_nonce(320)
+    assert s.register_nonce(dup, KID, "tasks/synth-e8c.md", 1) is True
+    scenarios.append({"scenario": "duplicate-nonce",
+                      "mapping": harness_caller_register_nonce(s, dup, KID, "tasks/synth-e8c.md", 1),
+                      "expect": "rejected/duplicate"})
+
+    # 2) fresh nonce -> accepted
+    scenarios.append({"scenario": "fresh-nonce",
+                      "mapping": harness_caller_register_nonce(s, synth_nonce(321), KID, "tasks/synth-e8c.md", 1),
+                      "expect": "accepted"})
+    s.close()
+
+    # 3) read-only DB -> rejected/write_failure_fail_closed (via OperationalError)
+    snap = tmp / "e8c-snap.db"
+    s2 = open_store(snap)
+    s2.register_nonce(synth_nonce(322), KID, "tasks/synth-e8c.md", 1)
+    s2.close()
+    ro = tmp / "e8c-ro.db"
+    shutil.copyfile(snap, ro)
+    s3 = open_store(ro)
+    os.chmod(ro, 0o444)
+    s3._conn().execute("PRAGMA query_only=1")
+    try:
+        scenarios.append({"scenario": "readonly-db",
+                          "mapping": harness_caller_register_nonce(s3, synth_nonce(323), KID, "tasks/synth-e8c.md", 1),
+                          "expect": "rejected/write_failure_fail_closed"})
+    finally:
+        os.chmod(ro, 0o644)
+    s3.close()
+
+    # 4) ENOSPC fault -> rejected/write_failure_fail_closed
+    db4 = tmp / "e8c-4.db"
+    s4 = open_store(db4)
+    s4.register_nonce(synth_nonce(324), KID, "tasks/synth-e8c.md", 1)
+    fault4 = EnospcFault(s4)
+    fault4.exhaust()
+    try:
+        scenarios.append({"scenario": "enospc-fault",
+                          "mapping": harness_caller_register_nonce(s4, synth_nonce(325), KID, "x" * 3500, 1),
+                          "expect": "rejected/write_failure_fail_closed"})
+    finally:
+        fault4.cleanup()
+    s4.close()
+
+    all_ok = True
+    for sc in scenarios:
+        m = sc["mapping"]
+        exp_status, _, exp_reason = sc["expect"].partition("/")
+        sc["match"] = (m["status"] == exp_status
+                       and (exp_reason == "" or m["reason"] == exp_reason))
+        all_ok = all_ok and sc["match"]
+    detail = ("explicit harness mapping verified on 4 scenarios: "
+              + "; ".join(f"{sc['scenario']}->{sc['mapping']['status']}/{sc['mapping']['reason']}"
+                          f" match={sc['match']}" for sc in scenarios)
+              + ". TEST HARNESS contract only - NOT the future production caller layer")
+    return {"ok": all_ok, "detail": detail, "scenarios": scenarios}
 
 
 def rebuild_drill(tmp: Path) -> dict:
@@ -555,8 +776,12 @@ def run_injection(profile: str, out_dir: Path) -> int:
     cases.append(Case("E6-eight-process-idem-contention", "evidence-grade-real-module", r["ok"], r["detail"], r))
     r = e7_stale_restore_observed(tmp)
     cases.append(Case("E7-stale-restore-observed-alert", "evidence-grade-real-module", r["ok"], r["detail"], r))
-    r = e8_write_failure_failclosed(tmp)
-    cases.append(Case("E8-write-failure-failclosed", "evidence-grade-real-module", r["ok"], r["detail"], r))
+    r = e8a_write_failure_readonly_failclosed(tmp)
+    cases.append(Case("E8a-write-failure-readonly-failclosed", "evidence-grade-real-module", r["ok"], r["detail"], r))
+    r = e8b_enospc_isolated_failclosed(tmp)
+    cases.append(Case("E8b-enospc-isolated-failclosed", "mechanism-simulation-fault-injected", r["ok"], r["detail"], r))
+    r = e8c_caller_contract_rejected_mapping(tmp)
+    cases.append(Case("E8c-caller-maps-write-failure-to-rejected", "test-harness-caller-contract", r["ok"], r["detail"], r))
     r = rebuild_drill(tmp)
     cases.append(Case("REBUILD-idem-from-review-json-noncerebuilt-labeled",
                       "evidence-grade-real-module", r["ok"], r["detail"]))
@@ -575,12 +800,13 @@ def run_injection(profile: str, out_dir: Path) -> int:
     snap = tmp / "snapshot.db"
     make_snapshot(store, snap)
     shutil.copyfile(snap, out_dir / "snapshot.db")
+    store.close()
 
     passed = [c.result() for c in cases]
     failed = [x for x in passed if not x["passed"]]
     evidence = {
-        "authorization": "GPT-WB-20261202-18",
-        "base_commit": BASE_COMMIT,
+        "authorization": "GPT-WB-20261202-19",
+        "run": run_metadata(),  # P-C4: actual run facts
         "validation_scope": ("DB persistence semantics + backup/restore flow on the REAL frozen "
                              "PersistentStore; NOT production-host durability; NOT production deployment"),
         "data": "synthetic only (TEST_SECRET-derived); no production keys, no real business data",
@@ -604,6 +830,9 @@ def run_injection(profile: str, out_dir: Path) -> int:
                           "DB and overwrote the real snapshot (Muse S1) - removed."),
         },
         "expected_nonce_count": EXPECTED_ACCEPTED_NONCES,
+        "snapshot": {"sha256": sha256_file(out_dir / "snapshot.db"),
+                     "bytes": (out_dir / "snapshot.db").stat().st_size,  # P-C4
+                     "mechanism": SNAPSHOT_MECHANISM},
         "cases": passed,
         "summary": {"total": len(passed), "passed": len(passed) - len(failed), "failed": len(failed)},
     }
@@ -627,7 +856,9 @@ def verify_snapshot(snapshot: Path, expected_nonce_count: int, out_dir: Path) ->
     schema_ok = (schema.get("nonces") == EXPECTED_NONCE_COLUMNS
                  and schema.get("idem") == EXPECTED_IDEM_COLUMNS)
     integrity = integrity_ok(snapshot) if file_ok else False
-    n = scalar(snapshot, "SELECT COUNT(*) FROM nonces") if (file_ok and integrity) else -1
+    # M1: schema/count queries are guarded - a legacy-schema or missing-table DB
+    # yields an explicit FAIL row, NEVER an unhandled crash without a report.
+    n = safe_scalar(snapshot, "SELECT COUNT(*) FROM nonces") if (file_ok and integrity) else -1
     count_ok = (n == expected_nonce_count)
     results.append({
         "case": "V1-snapshot-real-module-schema-and-exact-count",
@@ -641,18 +872,21 @@ def verify_snapshot(snapshot: Path, expected_nonce_count: int, out_dir: Path) ->
     v2_detail = "snapshot unusable"
     tmp = Path(tempfile.mkdtemp(prefix="sqlite-v1-verify-"))
     if file_ok and integrity and schema_ok:
-        copy = tmp / "restored.db"
-        shutil.copyfile(snapshot, copy)
-        reader = open_store(copy)
-        known_rejected = reader.register_nonce(synth_nonce(0), KID, "tasks/synth-0.md", 1) is False
-        unknown_accepted = reader.register_nonce(synth_nonce(900), KID, "tasks/synth-unknown.md", 1) is True
-        idem_rejected = reader.register_idem(
-            synth_idem_key(0), {"task": "t", "blob_sha": "b", "review_round": 1}) is False
-        after = scalar(copy, "SELECT COUNT(*) FROM nonces")
-        v2_passed = known_rejected and unknown_accepted and idem_rejected and after == expected_nonce_count + 1
-        v2_detail = (f"known nonce replay rejected={known_rejected}, unknown accepted={unknown_accepted}, "
-                     f"idem hit rejected={idem_rejected}, nonces after={after}")
-        reader.close()
+        try:
+            copy = tmp / "restored.db"
+            shutil.copyfile(snapshot, copy)
+            reader = open_store(copy)
+            known_rejected = reader.register_nonce(synth_nonce(0), KID, "tasks/synth-0.md", 1) is False
+            unknown_accepted = reader.register_nonce(synth_nonce(900), KID, "tasks/synth-unknown.md", 1) is True
+            idem_rejected = reader.register_idem(
+                synth_idem_key(0), {"task": "t", "blob_sha": "b", "review_round": 1}) is False
+            after = safe_scalar(copy, "SELECT COUNT(*) FROM nonces")
+            v2_passed = known_rejected and unknown_accepted and idem_rejected and after == expected_nonce_count + 1
+            v2_detail = (f"known nonce replay rejected={known_rejected}, unknown accepted={unknown_accepted}, "
+                         f"idem hit rejected={idem_rejected}, nonces after={after}")
+            reader.close()
+        except sqlite3.Error as exc:
+            v2_detail = f"FAIL: verification error (never silent, never crash): {type(exc).__name__}: {exc}"
     results.append({
         "case": "V2-restore-replay-rejected-and-unknown-accepted",
         "evidence_grade": "evidence-grade-real-module",
@@ -662,22 +896,25 @@ def verify_snapshot(snapshot: Path, expected_nonce_count: int, out_dir: Path) ->
     v3_passed = False
     v3_detail = "snapshot unusable"
     if file_ok and integrity and schema_ok:
-        obs_conn = sqlite3.connect(snapshot)
-        observed = {r[0] for r in obs_conn.execute("SELECT nonce FROM nonces")}
-        obs_conn.close()
-        expected_set = {synth_nonce(i) for i in range(expected_nonce_count)}
-        missing = sorted(expected_set - observed)
-        extra = sorted(observed - expected_set)
-        alert = build_stale_restore_alert(missing, sorted(observed & expected_set), sha256_file(snapshot))
-        v3copy = tmp / "v3-check.db"
-        shutil.copyfile(snapshot, v3copy)
-        v3reader = open_store(v3copy)
-        all_rejected = all(v3reader.register_nonce(x, KID, "t.md", 1) is False
-                           for x in expected_set)
-        v3reader.close()
-        v3_passed = (not missing) and (not extra) and (alert is None) and all_rejected
-        v3_detail = (f"observed={len(observed)}, missing={missing}, extra={extra}, "
-                     f"alert={alert}, all expected nonces rejected={all_rejected}")
+        try:
+            obs_conn = sqlite3.connect(snapshot)
+            observed = {r[0] for r in obs_conn.execute("SELECT nonce FROM nonces")}
+            obs_conn.close()
+            expected_set = {synth_nonce(i) for i in range(expected_nonce_count)}
+            missing = sorted(expected_set - observed)
+            extra = sorted(observed - expected_set)
+            alert = build_stale_restore_alert(missing, sorted(observed & expected_set), sha256_file(snapshot))
+            v3copy = tmp / "v3-check.db"
+            shutil.copyfile(snapshot, v3copy)
+            v3reader = open_store(v3copy)
+            all_rejected = all(v3reader.register_nonce(x, KID, "t.md", 1) is False
+                               for x in expected_set)
+            v3reader.close()
+            v3_passed = (not missing) and (not extra) and (alert is None) and all_rejected
+            v3_detail = (f"observed={len(observed)}, missing={missing}, extra={extra}, "
+                         f"alert={alert}, all expected nonces rejected={all_rejected}")
+        except sqlite3.Error as exc:
+            v3_detail = f"FAIL: verification error (never silent, never crash): {type(exc).__name__}: {exc}"
     results.append({
         "case": "V3-observed-nonce-set-matches-expected-no-silent-loss",
         "evidence_grade": "evidence-grade-real-module",
@@ -686,8 +923,10 @@ def verify_snapshot(snapshot: Path, expected_nonce_count: int, out_dir: Path) ->
 
     evidence = {
         "validation_scope": "cross-runner restore/replay verification on the synthetic artifact",
-        "authorization": "GPT-WB-20261202-18",
-        "base_commit": BASE_COMMIT,
+        "authorization": "GPT-WB-20261202-19",
+        "run": run_metadata(),  # P-C4: actual run facts
+        "artifact_snapshot": {"sha256": sha256_file(snapshot) if file_ok else None,
+                              "bytes": snapshot.stat().st_size if file_ok else 0},  # P-C4
         "generated_at": iso(NOW),
         "cases": results,
         "summary": {"total": len(results),
@@ -728,9 +967,18 @@ def run_negative_controls(out_dir: Path, expected_nonce_count: int) -> int:
     raw = valid.read_bytes()
     truncated.write_bytes(raw[: len(raw) // 2])
 
+    # M1 regression scenario: legacy table structure (old columns, different shape).
+    oldschema = tmp / "old-schema.db"
+    oc = sqlite3.connect(oldschema)
+    oc.execute("CREATE TABLE nonces (nonce TEXT PRIMARY KEY, kid TEXT)")
+    oc.execute("INSERT INTO nonces(nonce,kid) VALUES('legacy-nonce-0','legacy-kid')")
+    oc.commit()
+    oc.close()
+
     cases = []
     for name, path in (("empty-db", empty), ("corrupt-db", corrupt),
-                       ("wrong-data-db", wrong), ("truncated-db", truncated)):
+                       ("wrong-data-db", wrong), ("truncated-db", truncated),
+                       ("old-schema-db", oldschema)):
         ev = verify_snapshot(path, expected_nonce_count, out_dir / name)
         actual_fail = ev["summary"]["failed"] > 0
         cases.append({"case": name, "expected": "FAIL", "actual_fail": actual_fail,
@@ -742,9 +990,11 @@ def run_negative_controls(out_dir: Path, expected_nonce_count: int) -> int:
                   "passed": pos_pass, "detail": f"failed checks={pos['summary']['failed']}/{pos['summary']['total']}"})
 
     evidence = {
-        "purpose": "S2 reverse validation: empty/corrupt/wrong/truncated snapshots MUST fail Job B",
-        "authorization": "GPT-WB-20261202-18",
-        "base_commit": BASE_COMMIT,
+        "purpose": ("S2 reverse validation + M1 regression: empty/corrupt/wrong/truncated/"
+                    "old-schema snapshots MUST fail Job B with explicit FAIL evidence "
+                    "and a nonzero exit, never silently, never crash-without-report"),
+        "authorization": "GPT-WB-20261202-19",
+        "run": run_metadata(),  # P-C4: actual run facts
         "generated_at": iso(NOW),
         "cases": cases,
         "summary": {"total": len(cases), "passed": sum(1 for c in cases if c["passed"]),
