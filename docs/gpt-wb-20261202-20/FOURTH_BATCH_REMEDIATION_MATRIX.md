@@ -13,7 +13,7 @@
 | 项 | Muse 19-A 判据 | 本轮整改 | 实测结果 |
 |---|---|---|---|
 | **R-B0**（必须，(d) 唯一阻塞项） | 删除 `EnospcFault.__init__` 的 `PRAGMA journal_mode=DELETE` 切换；订正 docstring 不实前提（"max_page_count requires rollback-journal mode"）；重跑 full 确认 E8b 仍通过 | ✅ 切换一行已删（`sqlite_v1_inject.py` `EnospcFault.__init__`）；类 docstring 全文重写，写明该前提经 Muse 分项 B P1/P7 与协调员独立探针证伪，E8b 全程保持生产一致的 `journal_mode=wal` | E8b PASS；evidence 新增字段 `journal_mode_at_fault="wal"`；错误仍为真实 `OperationalError: database or disk is full` |
-| **R-B1**（建议随 R-B0 补入） | (i) 多行事务在封顶下失败后无部分行；(ii) 恢复后探测 nonce 接受、随后重放拒绝——两项断言补入 `e8b_enospc_isolated_failclosed`，使 CI 证据自包含 | ✅ 两条断言已补入：`BEGIN IMMEDIATE` + 两条大行 INSERT 在 SQLITE_FULL 处中止后 rollback，断言 multi 行零残留且 fill 行计数不变；`cleanup()` 后断言探测接受一次、同 nonce 重放 `False` | 断言全部通过；detail 含 `multi-row transaction atomic …=True`、`probe replay then rejected=True`；evidence 新增 `multi_tx_error` 字段 |
+| **R-B1**（建议随 R-B0 补入） | (i) 多行事务在封顶下失败后无部分行；(ii) 恢复后探测 nonce 接受、随后重放拒绝——两项断言补入 `e8b_enospc_isolated_failclosed`，使 CI 证据自包含 | ✅ 两条断言已补入：`BEGIN IMMEDIATE` + 两条大行 INSERT 在 SQLITE_FULL 处中止后 rollback，断言 multi 行零残留；`cleanup()` 后断言探测接受一次、同 nonce 重放 `False`。**【订正 M-B5】原行“且 fill 行计数不变”措辞与代码不符：`fill_rows_before/after` 仅被计算、未纳入断言条件；实际断言的是 multi 行零残留（填充行不受后一事务回滚影响）** | 断言全部通过；detail 含 `multi-row transaction atomic …=True`、`probe replay then rejected=True`；evidence 新增 `multi_tx_error` 字段 |
 | **M-B1** | 文件头 docstring 残留 progress-handler 旧表述 | ✅ 文件头第四批说明改写为 `PRAGMA max_page_count` 机制 | — |
 | **M-B2** | E8a detail "no partial commit" 过度声明 | ✅ 改为 "no accepted state (single-row write; multi-row atomicity is asserted in E8b)" | — |
 | 回归证据 | — | full 档重跑 | **11/11 PASS**；`LOCAL_FULL_EVIDENCE.json`（SHA-256 `557c25d5…`） |
@@ -28,17 +28,17 @@
 
 | 项 | Muse 19-A 判据 | 本轮整改 |
 |---|---|---|
-| 脚本 | 从环境变量读取，**无默认值回退硬编码** | ✅ 新增 `_load_test_secret()`：`os.environ.get("TEST_SECRET")`，缺失即 stderr 明确报错并 `SystemExit(1)`；原明文字面量 `TEST_SECRET = "sqlite-v1-synthetic-test-secret-…"` 已删除，**仓库内零硬编码密钥** |
+| 脚本 | 从环境变量读取，**无默认值回退硬编码** | ✅ 新增 `_load_test_secret()`：`os.environ.get("TEST_SECRET")`，缺失即 stderr 明确报错并 `SystemExit(1)`；可执行代码内原明文字面量已删除。**【订正指引 R-21 / D-C3-1】**原行尾“仓库内零硬编码密钥”声称在 39470aea 时点不成立：旧固定合成值原文（SHA-256 前 16 位 `ece765ac290799cc`）存在于第四批两份文档各 1 处；已于 GPT-WB-20261202-21 批次删除并重扫（0 残留，具名工具+反向控制，见 `docs/gpt-wb-20261202-21/SECURITY_SCAN_EVIDENCE.json`） |
 | workflow | 运行时生成（`token_hex`）写入 runner 环境，不入库、不进日志 | ✅ 主 workflow Job A 新增生成步骤：`python -c "import secrets; print(secrets.token_hex(24))"` → `::add-mask::` → `GITHUB_ENV`；值不回显；Job B 经 7 天临时 artifact 内合成密钥文件同 run 传递（合成派生种子、非生产凭据、仓库私有，注释与 README 双重说明） |
-| 提交前扫描留痕（R-C7） | 扫描结果记录于提交说明 | ✅ 已执行（详见交付报告 §2）：无硬编码密钥字面量、无旧固定值残留、`token_hex` 仅存在于生成步骤与说明文字、evidence JSON 无密钥材料；结果写入本轮提交说明 |
+| 提交前扫描留痕（R-C7） | 扫描结果记录于提交说明 | ✅ 已执行（详见交付报告 §2）。**【订正指引 R-21 / D-C3-1】**该轮扫描为断言式结果表，无工具名/命令/范围/原始输出，不可复现；提交说明中“0 旧值残留”一句已被 Muse 20-A 证伪（提交说明不可改，以本轮跟进文档订正）。21 批次已重扫并存证 |
 | 平台推送保护 | 留待建库后核查 | 按授权记为建库后核查项（写入设计 §7） |
 | 设计声称订正 | 不得再声称未实现之事 | ✅ 设计 §5.3 重写为"已实现"口径；19 批交付报告 P-C3 行加订正指引 |
 
 ## 四、R-C2：长期证据归档落点（设计 + 暂存实现，不创建仓库/分支）
 
-| 项 | GPT-20 授权要求 | 落实位置 |
+| 项 | 执行方提议（GPT-WB-20261202-20 批次落实）；仓库名与保留期已由 **GPT-WB-20261202-21 正式确认**（N-C2-1 归属订正） | 落实位置 |
 |---|---|---|
-| 仓库名称 | 暂定 `sqlite-v1-validation` | 设计 §1.1（原已一致）、§3.3 新表 |
+| 仓库名称 | `sqlite-v1-validation`（GPT-WB-20261202-21 正式确认，不再“暂定”；建库仍须 P-C5 前提满足后另行授权） | 设计 §1.1、§3.3 |
 | 归档分支 | `evidence/archive`，按验收批次 + run-id 目录区分 | 设计 §3.3 新表：`evidence/archive/<验收批次>/<source_run_id>/` |
 | 责任分工 | WorkBuddy 生成脱敏证据 → Muse 独立审核 → GPT 批准归档 | 设计 §3.3 新表（三步缺一不可，GPT 批准前不写入） |
 | 保留期限 | 临时 DB 7 天；长期脱敏报告及哈希至项目结束后 ≥90 天 | 设计 §3.3（90 天为确定值，不再写"建议"） |
@@ -77,5 +77,5 @@
 | 不启动云端 SQLite | ✅ 无任何 run 触发 |
 | 不执行 D1、不合并 PR #7、不启动 D4、不接 Gmail、不购买服务 | ✅ |
 | 提交前核查 HEAD | ✅ 开工前连接器核验远端 HEAD == `ccc53691` |
-| 提交后逐字节回读 | ✅ 见交付报告 §4 |
+| 提交后逐字节回读 | ✅ 见交付报告 §4 与 §6 附录 A（17-blob 全表 + 提交 SHA `39470aea`；附录 A 系 21 批次补齐，订正 M-19-1 复发） |
 | 新检索 workflow 不激活 | ✅ 暂存目录内，GitHub 不注册 |

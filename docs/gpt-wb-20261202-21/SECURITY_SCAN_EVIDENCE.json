@@ -1,0 +1,40 @@
+{
+  "tool": "automation/sqlite_v1_staging/tests/secret_residue_scan.py",
+  "patterns": [
+    "target_secret (runtime-supplied historical fixed synthetic value)",
+    "TEST_SECRET = \" literal assignment",
+    "48-hex string (token_hex(24) shape)",
+    "-----BEGIN ... PRIVATE KEY-----",
+    "AKIA + 16 chars"
+  ],
+  "target": {
+    "provided": true,
+    "sha256_prefix": "ece765ac290799cc",
+    "length": 52,
+    "source": "runtime file (not committed)"
+  },
+  "scope": ".",
+  "phase_results": {
+    "main_scan": {
+      "target_secret": [],
+      "test_secret_literal": [],
+      "hex48": [],
+      "pem_private_key": [],
+      "akia_prefix": []
+    },
+    "post_control_rescan": {
+      "target_secret": [],
+      "test_secret_literal": [],
+      "hex48": [],
+      "pem_private_key": [],
+      "akia_prefix": []
+    }
+  },
+  "negative_control": {
+    "residue_written": true,
+    "residue_file": "SYNTHETIC_RESIDUE_CONTROL.txt (temp dir, deleted after test)",
+    "matches_found": 1,
+    "detected": true,
+    "deleted_after_test": true
+  }
+}

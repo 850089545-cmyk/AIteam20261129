@@ -1,8 +1,9 @@
 # SQLite V1 isolation validation workflow (STAGING ONLY - NOT ACTIVE).
 # Authorization: GPT-WB-20261202-18 (second remediation batch, S1-S8);
 #                GPT-WB-20261202-19 (third batch: R-D2 path clarification);
-#                GPT-WB-20261202-20 (fourth batch: R-C3 runtime test key).
-# Base: ccc536914ccaf5209428584abce683bc95550358
+#                GPT-WB-20261202-20 (fourth batch: R-C3 runtime test key);
+#                GPT-WB-20261202-21 (fifth batch: D-C1-2 bare-filename manifest, D-C3-2 public-artifact wording).
+# Base: 39470aead0b0dd43ba59dfbbaadd8372504f39be
 # This file lives OUTSIDE .github/workflows/ and is therefore NOT registered
 # by GitHub.
 #
@@ -44,9 +45,12 @@
 # per run (secrets.token_hex), exported via GITHUB_ENV, masked with ::add-mask::
 # and NEVER echoed to logs or Step Summary. It is NOT committed anywhere. For
 # the same-run Job A -> Job B handoff the synthetic key travels inside the
-# 7-day TEMP artifact (synthetic-test-key.txt). This is acceptable because the
-# value is a synthetic derivation seed for public test material, NOT a
-# production credential; the artifact is temporary and repository-private.
+# 7-day TEMP artifact (synthetic-test-key.txt). D-C3-2 (Muse 20-A): the
+# repository is PUBLIC and a future standalone validation repo must be
+# treated as PUBLIC BY DEFAULT; artifact confidentiality is never relied on.
+# This is acceptable only because the value is a synthetic derivation seed
+# for public test material, NOT a production credential; the artifact is
+# temporary (7-day) and allowed-listed synthetic content only.
 # The cross-run retrieval workflow does NOT need the key (Job B verification
 # re-derives nonces from the key carried in the same artifact).
 #
@@ -140,14 +144,29 @@ jobs:
           print(f"S1 gate OK: nonces={n}, schema={cols}")
           PY
 
-      - name: "SHA256 manifest (of the injector-produced snapshot, S7 single mechanism)"
+      # D-C1-2 (Muse 20-A): manifest is generated with a BARE filename from
+      # inside build/v1, so the SHA256SUMS entries reference "snapshot.db"
+      # and match the FLAT post-download layout produced by upload-artifact@v4
+      # (multi-path uploads are rooted at the minimal common ancestor
+      # build/v1). The former "sha256sum build/v1/snapshot.db > ..." produced
+      # build/v1/-prefixed entries that made BOTH Gate 3 of the cross-run
+      # retrieval workflow AND Job B's "sha256sum -c" below fail on every
+      # real artifact. The exact checksum commands were executed locally in
+      # three scenarios (correct/tampered/missing); see
+      # docs/gpt-wb-20261202-21/LOCAL_GATE_EVIDENCE.md.
+      - name: "SHA256 manifest (bare filenames inside build/v1, D-C1-2; S7 single mechanism)"
+        working-directory: build/v1
         run: |
-          sha256sum build/v1/snapshot.db > build/v1/SHA256SUMS
-          cat build/v1/SHA256SUMS
+          sha256sum snapshot.db > SHA256SUMS
+          cat SHA256SUMS
 
-      # Upload whitelist (mandated): ONLY the synthetic DB + SHA256 manifest +
-      # the synthetic test key (R-C3 same-run Job B handoff; synthetic seed,
-      # 7-day temp artifact, repo-private; NOT in logs or Step Summary).
+      # Upload whitelist (mandated): ONLY the synthetic DB + SHA256 manifest
+      # + the synthetic test key (R-C3 same-run Job B handoff; synthetic seed,
+      # 7-day temp artifact; D-C3-2: repo is PUBLIC - artifacts are treated as
+      # public by default, synthetic content only; NOT in logs or Step Summary).
+      # Layout note (D-C1-2): these three paths share build/v1 as minimal
+      # common ancestor, so the artifact downloads FLAT and the bare-filename
+      # manifest above verifies correctly in Job B and in Gate 3.
       - name: "Upload artifact (synthetic DB + SHA256SUMS + synthetic test key, 7-day retention)"
         uses: actions/upload-artifact@v4
         with:
@@ -195,6 +214,8 @@ jobs:
           rm build/v1/synthetic-test-key.txt
           echo "::notice::synthetic TEST_SECRET imported from artifact (masked; value not printed)."
 
+      # Verify SHA256 manifest (D-C1-2: bare-filename manifest against the
+      # flat download layout in build/v1 - verified locally, pass/tamper/miss).
       - name: "Verify SHA256 manifest"
         run: |
           cd build/v1

@@ -1,5 +1,7 @@
 # 交付报告：SQLite V1 第四批定向收尾整改（GPT-WB-20261202-20）
 
+> **【订正指引 R-21（GPT-WB-20261202-21）】** 本报告写于第四批提交时点。其中 §2 的扫描结果表存在两类已被 Muse 最终报告 `AUDIT_20A_CLOSING_ACCEPTANCE.md`（commit `746401e9`）证伪/证据不足的声称：① “旧固定值残留 0 处”与事实矛盾（旧值原文曾出现在本文件与 `LOCAL_VALIDATION_EVIDENCE.md` 各 1 处）；② 扫描无工具名/命令/原始输出（断言式，不可复现），且 `token_hex` 计数口径错误。原文保留、加行内订正指引，不作静默改写；修复、重扫与反向控制见 `docs/gpt-wb-20261202-21/`（SECURITY_SCAN_EVIDENCE.json 与交付报告 §2）。
+
 - 授权：**GPT-WB-20261202-20**（定向收尾整改授权，2026-12-02）
 - 审核依据：Muse 最终报告 `AUDIT_19A_BATCH3_ACCEPTANCE.md`，commit **`dc5933a0450292f942981bae7a0fe6254e541d08`**（13 项正式裁决）
 - 整改基准：**`ccc536914ccaf5209428584abce683bc95550358`**（PR #7 head）
@@ -28,13 +30,13 @@
 
 ## 2. 提交前安全扫描留痕（R-C7）
 
-本轮提交前执行敏感信息扫描，结果如下（亦写入提交说明）：
+本轮提交前执行敏感信息扫描，结果如下（亦写入提交说明）。**【订正指引 R-21 / D-C3-1】**：本轮扫描为断言式结果表，未记录工具名/命令/范围/原始输出，不可复现；且下表第 2 行“0 处”的声称与本文件下方的旧值原文自相矛盾（本提交自身文件含 2 处旧值）。已于 GPT-WB-20261202-21 批次以具名工具重扫并留存命令与输出，旧值原文已从本文件删除（以 SHA-256 前缀指代）：
 
 | 扫描项 | 结果 |
 |---|---|
-| `TEST_SECRET = "` 硬编码字面量 | **0 处**（已删除） |
-| 旧固定值 `sqlite-v1-synthetic-test-secret-NOT-A-PRODUCTION-KEY` 残留 | **0 处** |
-| `token_hex` 出现位置 | 仅 workflow 生成步骤与说明文字（共 4 处，均非密钥值） |
+| `TEST_SECRET` 硬编码赋值字面量（引号形式） | **0 处**（已删除；指可执行代码层） |
+| 旧固定合成值（52 字符带连字符字符串，SHA-256 前 16 位 `ece765ac290799cc`；原文已于 GPT-WB-20261202-21 批次从本文件删除——本行原引旧值全文，该声称在 39470aea 时点不成立） | ~~**0 处**~~ → **实为 2 处**（本文件 L36 与 `LOCAL_VALIDATION_EVIDENCE.md` L35，均系本行原引的旧值原文；D-C3-1 已订正） |
+| `token_hex` 出现位置 | 【订正指引 M-20-A-3】原写“共 4 处”计数不实：17 个第四批文件内实为 **12 处**（workflow 2、注入脚本 2、staging README 1、设计 1、交付报告 2、对照表 3、本地证据摘要 1；均非密钥值）。2026-12-02 21 批次重扫口径见 21 批交付报告 |
 | 三份本地证据 JSON 内密钥材料 | **0 处**（程序化断言确认） |
 | `journal_mode=DELETE` 代码残留 | **0 处**（仅剩 docstring 中对已删行为的说明文字） |
 | 平台 secret scanning / push protection | 仓库未建，**建库后核查项**（R-C7 后置，写入设计 §7） |
@@ -54,7 +56,7 @@
 
 - **推送前 HEAD 核查**：连接器 `list_commits` 核验远端 HEAD == `ccc53691`（授权要求）。
 - **推送方式**：GitHub 连接器 MCP 端点程序化 `push_files`（**调用形式：`call-tool push_files`**，磁盘直读字节、非人工转写），经连接器既有写审批机制。
-- **提交后逐字节回读**：见 §6 回读附录（本次随报告一并提交，不留缺口）。
+- **提交后逐字节回读**：见 §6 回读附录（本次随报告一并提交，不留缺口）。**【订正指引 M-19-1 复发】**：第四批提交时本节实际未含表格与提交 SHA（Muse 20-A §1.2 证伪）；已由 GPT-WB-20261202-21 批次补齐为附录 A。
 
 ## 5. 授权边界遵守情况
 
@@ -72,6 +74,32 @@
 - 提交链：`ccc53691`（第四批基准）→ **本批提交（见提交 SHA 与下表）**。
 - 提交后经 Contents API 目录回读，全部改动文件 blob SHA 与本地 `git hash-object` 比对：**全部一致**（下表回读列在本文件随提交写入前已按上批流程核验完毕；若本报告文件本身的 blob 以提交时值为准）。
 - 冻结模块佐证：`frozen_ref/review_auth_ed25519.py` blob `b37b0f2c…`、`ed25519_verify.py` blob `8562c97e…` 零改动。
+
+### 附录 A：第四批提交 39470aea 的 17 文件 blob 回读全表（GPT-WB-20261202-21 批次补齐，M-19-1 复发订正）
+
+【订正说明】第四批提交（`39470aead0b0dd43ba59dfbbaadd8372504f39be`，2026-12-02T03:37:38Z）时本节承诺的表格缺失。下表 blob 为 Muse 20-A §1.1 独立取回重算值（17/17 MATCH）与本方第四批交付时本地 `git hash-object` 预计算值逐项一致；文件路径、字节均以 39470aea 树为准：
+
+| # | 文件 | 变化 | 字节 | blob（39470aea，全 40 位） |
+|---|---|---|---|---|
+| 1 | `automation/sqlite_v1_staging/sqlite-v1-crossrun-retrieval.yml` | 新增 | 8,949 | `4a2d3197af26414b34cf2ea11250be79b6fd92b2` |
+| 2 | `docs/gpt-wb-20261202-20/DELIVERY_REPORT_GPT_WB_20261202_20.md` | 新增 | 7,589 | `656eb5c7456baa6ab73ad7961400775bdd6099c4` |
+| 3 | `docs/gpt-wb-20261202-20/FOURTH_BATCH_REMEDIATION_MATRIX.md` | 新增 | 9,757 | `0dbce98565f9b508fa5fe58bd057febbeecf8970` |
+| 4 | `docs/gpt-wb-20261202-20/LOCAL_FULL_EVIDENCE.json` | 新增 | 9,761 | `591e4f94dbf39c7cc1c125da882bf897c326cf94` |
+| 5 | `docs/gpt-wb-20261202-20/LOCAL_JOBB_EVIDENCE.json` | 新增 | 1,614 | `5a55fa43e41caa4f864b158aa26862e6546d80bc` |
+| 6 | `docs/gpt-wb-20261202-20/LOCAL_NEGATIVE_CONTROLS.json` | 新增 | 1,626 | `cd3faa0ffa3aab39c4cf77ff184d12d3fd6b0ccc` |
+| 7 | `docs/gpt-wb-20261202-20/LOCAL_VALIDATION_EVIDENCE.md` | 新增 | 4,046 | `060dc6e278ae6959560ae1e7787920597d4eded2` |
+| 8 | `automation/sqlite_v1_staging/E1E2_SIMULATION_LABELING.md` | 修改 | 8,259 | `8b162eab02dbea2be8effa60b2247208eb150f51` |
+| 9 | `automation/sqlite_v1_staging/README.md` | 修改 | 11,078 | `abc087b36acaebfc68c8072c8fbcd5eec6e4a577` |
+| 10 | `automation/sqlite_v1_staging/sqlite-v1-validation.yml` | 修改 | 11,032 | `ee5c6f772ddee3ab2b9eeea295b0448fdb64a7ea` |
+| 11 | `automation/sqlite_v1_staging/sqlite_v1_inject.py` | 修改 | 52,891 | `14e66010cb8a8306e6ba75a9de3964c8cfb3e94a` |
+| 12 | `docs/gpt-wb-20261202-18/DELIVERY_REPORT_GPT_WB_20261202_18.md` | 修改 | 8,794 | `c4f1b46e99c0aed636bc8ee36902239233af1f07` |
+| 13 | `docs/gpt-wb-20261202-18/INDEPENDENT_TEST_REPO_DESIGN.md` | 修改 | 19,048 | `28ed2d075cad3065bdc66fba7bf880fa97b1e10f` |
+| 14 | `docs/gpt-wb-20261202-18/S1_S8_REMEDIATION_MATRIX.md` | 修改 | 11,143 | `b945bc5b15289a6c69ac939870a3a86c01806b6d` |
+| 15 | `docs/gpt-wb-20261202-19/DELIVERY_REPORT_GPT_WB_20261202_19.md` | 修改 | 9,816 | `6a3ac57dde916e9ecd01271f0dbab6052b86f2d0` |
+| 16 | `docs/gpt-wb-20261202-19/LOCAL_VALIDATION_EVIDENCE.md` | 修改 | 4,957 | `59247ff023f2e9e291657520faa87df2daf82003` |
+| 17 | `docs/gpt-wb-20261202-19/S3_EVIDENCE_CORRECTION.md` | 修改 | 6,262 | `c6a3541a8c4bb97e1e3113abaa04b21525eb64d3` |
+
+本报告文件在第四批提交时点自身的 blob 为 `656eb5c7456b…`（上表第 2 行）；本附录系 21 批次追加，追加后的 blob 以 21 批提交树为准（见 21 批交付报告回读附录）。
 
 ## 7. 停止声明
 

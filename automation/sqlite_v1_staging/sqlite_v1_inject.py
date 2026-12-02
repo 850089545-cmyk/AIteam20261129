@@ -117,7 +117,7 @@ from review_auth_ed25519 import PersistentStore  # noqa: E402
 
 FROZEN_REAL_SHA256 = "61655d32621dbceb349746567fd340ec7a77307afd6022e03447bb89b5cb99aa"
 FROZEN_DEP_SHA256 = "638822e892b8999fb917dd510a9add3680458aa24ba3b79a37c579ea2ab15d14"
-BASE_COMMIT = "ccc536914ccaf5209428584abce683bc95550358"  # expected base; cross-check only (P-C4)
+BASE_COMMIT = "39470aead0b0dd43ba59dfbbaadd8372504f39be"  # expected base; cross-check only (P-C4; updated per GPT-WB-20261202-21)
 SNAPSHOT_MECHANISM = "VACUUM INTO"
 
 def _load_test_secret() -> str:
