@@ -1,58 +1,83 @@
-# SQLite V1 隔离验证 — 暂存材料（GPT-WB-20261202-17 第二项授权）
+# SQLite V1 隔离验证 — 暂存材料（GPT-WB-20261202-18 第二批整改）
 
-> **状态：仅暂存待审，未激活、未执行。**
-> 本目录文件是 GPT-WB-20261202-17 授权的「先准备 workflow 与故障注入脚本，交 Muse 审核通过后执行」产物。
-> **本目录不在 `.github/workflows/` 内，GitHub 不会注册或触发其中任何 workflow；执行须待 Muse 审核通过 + GPT 后续指令。**
+> **状态：仅暂存待审，未激活、未执行、未上云。**
+> 本目录文件是 GPT-WB-20261202-17 准备的暂存材料，经 Muse 最终报告
+> `AUDIT_17A_SUPPLEMENTARY_FINAL.md`（commit `e89e182e`）S1–S8 裁定后，由
+> **GPT-WB-20261202-18** 授权第二批整改。**整改基准 `8dba29d8`，实施前已核验远端 HEAD 仍为该值。**
+> **本目录不在 `.github/workflows/` 内，GitHub 不会注册或触发其中任何 workflow；执行须待 Muse 复审通过 + GPT 后续指令。**
 
 ## 1. 授权与裁决状态
 
-- 授权链：GPT-WB-20261202-14（方案）→ Muse 审核（`AUDIT_PLAN_REVIEW_F5_F6_D1_SQLITE.md`）→ GPT-WB-20261202-16（修订）→ Muse 差异审核通过 → **GPT-WB-20261202-17 第一批正式执行授权（二、SQLite V1）**。
-- 已裁决约束（本轮授权原文内化）：
-  1. 仅允许**手动触发**（`workflow_dispatch`，无 push/schedule 触发器）；
-  2. `permissions: contents: read`（顶层），V1 全程零仓库写入；
-  3. artifacts 保留 **7 天**；
-  4. **仅上传合成测试数据库及 SHA256 清单**（上传路径白名单，其余输出只进 runner 日志与 `$GITHUB_STEP_SUMMARY`）；
-  5. 禁止真实业务数据、生产密钥、新增付费资源；
-  6. E1/E2 必须**明确标注机制模拟验证**，不得冒充生产宿主验证；
-  7. 生产快照规范**暂定**每小时一次、保留 31 份，不代表批准生产部署或接受重放风险。
+- 授权链：GPT-WB-20261202-14（方案）→ Muse 审核 → GPT-WB-20261202-16（修订）→ Muse 差异审核通过 →
+  GPT-WB-20261202-17（第一批执行，停止执行并上报）→ Muse 最终报告 `e89e182e`（S1–S8）→
+  **GPT-WB-20261202-18（第二批整改，本轮）**。
+- 本轮授权边界（原文内化）：仅测试分支暂存材料与书面设计；不修改真实冻结功能模块；不修改已验收 F6；
+  不修改 main、不合并 PR #7；不创建独立测试仓库、不启动云端 SQLite；不启动 D4、不接 Gmail、不购买服务。
+- D8 文字问题、`risk_ref` 说明、`queue_json_version` 字段、CI 动态统计列入后续维护清单，本轮不单独修改。
 
-## 2. workflow_dispatch 默认分支注册限制 — 核实结论与停止执行决定（授权第 4 点）
+## 2. workflow_dispatch 默认分支注册限制 — 维持停止执行决定
 
-**已核实**：GitHub 对 `workflow_dispatch` 的注册规则是 **workflow 文件必须存在于默认分支（main）才会被注册**；仅存在于非默认分支的 workflow 文件不会出现在 workflow 列表，也无法通过 REST API dispatch。
+**已核实**：`workflow_dispatch` 的 workflow 文件必须存在于默认分支（main）才会被注册；仅存在于非默认分支不会出现在列表，也无法经 REST API dispatch。
 
-**推论**：在**不修改 main** 的前提下，本验证 workflow **无法被注册与触发**。
-
-**处置（严格按授权指令）**：**停止该执行环节并向 GPT 报告**，不擅自修改 main。本轮交付物为暂存材料本身（workflow + 注入脚本），执行等待以下任一 GPT 裁决：
-- (a) 授权将 workflow 文件以单提交加入 main（新用途，独立于现有 `ai-team-poll.yml`，回滚 = 删除该文件）；或
+**处置**：在**不修改 main** 的前提下本 workflow 无法注册与触发。按授权**停止执行环节**，交付物为暂存材料本身，等待 GPT 裁决：
+- (a) 授权将 workflow 单提交加入 main（独立于 `ai-team-poll.yml`，回滚 = 删除该文件）；或
 - (b) 改用其他不触碰 main 的触发宿主（另行设计并重新送审）。
 
-`ai-team-poll.yml` 虽已在 main 注册且含 `workflow_dispatch`，但它执行的是入队扫描逻辑，与本验证无关，**不得**借道复用。
+`ai-team-poll.yml` 虽已在 main 注册且含 `workflow_dispatch`，但执行的是入队扫描逻辑，**不得**借道复用。
 
 ## 3. 文件清单
 
 | 文件 | 用途 | 激活后目标路径 |
 |---|---|---|
-| `sqlite-v1-validation.yml` | 验证 workflow（workflow_dispatch 仅手动；`contents: read`；Job A 注入+快照，Job B 恢复+重放验证） | `.github/workflows/sqlite-v1-validation.yml` |
-| `sqlite_v1_inject.py` | 故障注入与验证脚本：合成 DB 构建、E1–E8 全覆盖、SHA256 清单、机器可读 JSON 证据、失败非零退出 | `automation/sqlite_v1_staging/sqlite_v1_inject.py`（随仓库检出） |
-| `E1E2_SIMULATION_LABELING.md` | E1/E2 插桩副本与冻结参考实现的差异清单 + 证据效力分级标注（授权第 5 点的落地） | 同目录 |
+| `sqlite-v1-validation.yml` | 验证 workflow（workflow_dispatch 仅手动；`contents: read`；Job A 注入+快照+**S1 快照门禁**，Job B 恢复+真实断言+**S2 反向控制**） | `.github/workflows/sqlite-v1-validation.yml` |
+| `sqlite_v1_inject.py` | 故障注入与验证脚本：**直接导入 SHA 锁定的真实冻结模块**；E1–E8 + 重建演练；负向控制；失败非零退出 | `automation/sqlite_v1_staging/sqlite_v1_inject.py`（随仓库检出） |
+| `frozen_ref/review_auth_ed25519.py` | 真实冻结模块逐字节副本（SHA-256 `61655d32…`），S3 要求直接引用而非重写仿造 | 同目录（随仓库检出） |
+| `frozen_ref/ed25519_verify.py` | 上述模块的纯 Python 依赖逐字节副本（SHA-256 `638822e8…`） | 同目录 |
+| `frozen_ref/FROZEN_MODULE_SHA256.json` | SHA 锁定清单：原始路径、SHA、字节数、表结构、PRAGMA、边界声明 | 同目录 |
+| `E1E2_SIMULATION_LABELING.md` | E1/E2 插桩副本差异清单、E1/E2 窗口区分、证据效力分级标注 | 同目录 |
 
-## 4. 验证范围与诚实标注（授权第 5 点的 workflow 侧落实）
+## 4. S1–S8 整改落地对照（详见 `docs/gpt-wb-20261202-18/S1_S8_REMEDIATION_MATRIX.md`）
 
-- **E1/E2 = 机制模拟验证（插桩副本）**：在测试专用副本的 `BEGIN IMMEDIATE`→`INSERT`、`INSERT`→`COMMIT` 之间注入可控延迟 hook，`kill -9` 宿主进程命中窗口。**效力低于 E3–E8**；workflow 名与步骤名、`$GITHUB_STEP_SUMMARY`、JSON 证据中的 `evidence_grade` 字段均显式标注 `mechanism-simulation`（E1/E2）与 `evidence-grade-frozen-reference`（E3–E8）。
-- **V1 验证的是代码持久性语义 + 备份/恢复流程，不是生产宿主持久性**；「机制在云端隔离环境工作」≠「生产部署已验证」。此声明写死在 workflow 步骤名与证据 JSON 顶层。
-- 注入覆盖：E3–E8 以冻结参考语义原样运行；**E7「大窗口场景」= 恢复到超过 24h 新鲜度窗口之前的旧快照**，验证窗口内 nonce 遗忘后果如实呈现、恢复后 fail-closed 并告警。
-- 灾后重建演练：从 review.json 条目重建 idem 库（幂等键 `task|blob_sha|review_round`），nonce 不重建、损失窗口如实标注；重建后对秒级窗口内消息标记「未知」并重新走验证流程。
+| 项 | Muse 裁定问题 | 本轮整改 |
+|---|---|---|
+| S1 | workflow 的 `.backup` 引用脚本从不写入的 `validated.db`，静默创建空库并覆写真实快照 | 删除该步骤；快照由注入脚本以 VACUUM INTO 产出；新增 S1 门禁（非空 + 真实表结构 + 精确 5 行），空/错快照必然红 |
+| S2 | Job B V1–V3 恒真（V1 `n>=0`、V2 接受任一结果、V3 字面 `True`） | 改为可伪断言：V1 精确行数+SHA+表结构+完整性；V2 已知 nonce 拒重放 + 未知 nonce 接受 + idem 命中拒绝 + 行数约束；V3 观测 nonce 集合精确匹配；`--negative-controls` 证明空/损坏/错数据/截断四类坏快照均 FAIL |
+| S3 | 所谓"冻结代码原样"从不引用真实模块，自造表名 `nonce_store`/`idem_store`、无 `synchronous=FULL` | `frozen_ref/` SHA 锁定逐字节副本，`from review_auth_ed25519 import PersistentStore` 直接导入；运行期断言真实表 `nonces`/`idem` 列名与 `synchronous=2(FULL)`；E1/E2 之外全部为真实模块证据 |
+| S4 | E1/E2 走同一代码路径，E1 窗口从未行使；`delay_hook` 为死代码 | 子进程按 `window` 参数分叉：E1 在 `BEGIN IMMEDIATE`→`INSERT`、E2 在 `INSERT`→`COMMIT`；enter/armed 双 marker 实测延迟 ≥0.8×delay 才 SIGKILL，证明 hook 有效注入点 |
+| S5 | E3–E6/E8 缺失、编号与判据错位 | 按冻结方案原文编号补齐：E3 COMMIT 后崩溃、E4 正常重启、E5/E6 8 进程争用、E7 旧快照、E8 写失败 fail-closed；另附 REBUILD 演练 |
+| S6 | E7 告警为预设 dict 字面量 | 告警由真实观测集合差集生成（`forgotten`/`retained` + 快照 SHA）；另设"无损失"对照组，证明无遗忘时不产生告警（非硬编码） |
+| S7 | 快照机制不一致（`VACUUM INTO` 与 `.backup`） | 统一为 `VACUUM INTO`（选型依据见 §4.1）；workflow 不再出现 `.backup` |
+| S8 | 独立测试仓库书面设计缺失 | `docs/gpt-wb-20261202-18/INDEPENDENT_TEST_REPO_DESIGN.md`（代码 SHA 锁定、跨运行快照恢复、权限、费用控制、数据隔离、证据追溯） |
 
-## 5. 安全约束核对表（Muse 审核检查点）
+### 4.1 快照机制选型依据（S7）
 
-- [ ] 触发器仅 `workflow_dispatch`，无 push/schedule
-- [ ] 顶层 `permissions: contents: read`；两个 job 均未提升权限
-- [ ] `actions/upload-artifact`：`retention-days: 7`，path 白名单 = 合成 DB + SHA256SUMS，无其他路径
-- [ ] 全程不使用 repository secrets、不生成生产密钥（仅测试密钥派生合成数据）
-- [ ] 无付费资源调用（ubuntu-latest 免费额度，标准 actions）
-- [ ] 不写入仓库任何文件（无 git add/commit/push 步骤）
-- [ ] artifacts 公开可下载声明已写入步骤输出（内容仅合成数据）
+选择 **`VACUUM INTO`**（脚本内、单一机制），理由：
+1. **消除 S1 故障类**：`.backup` 版本依赖第二个 DB 路径（`validated.db`），路径不存在时 sqlite3 CLI 静默建空库；`VACUUM INTO` 只从已打开的真实连接导出，无"第二个路径"就没有静默覆写入口。
+2. **一致性与紧凑性**：`VACUUM INTO` 在单条语句内产出已提交、紧凑、可校验的快照，不依赖外部 CLI 版本。
+3. **确定性**：脚本独占产出 `snapshot.db`，workflow 只做门禁、SHA 与上传，职责单一。
+4. **运行期可断言**：脚本记录 `snapshot_mechanism.selected`，证据 JSON 与 workflow 注释一致。
 
-## 6. 回滚
+冻结方案 §1.2/§4.2 所述的 `sqlite3 .backup` 为**部署期运维工具**，与本验证脚本内的测试快照机制不同；该运维快照频率/保留仍为 C-4 暂定，本轮不批准生产部署。
+
+## 5. 验证范围与诚实标注
+
+- **E1/E2 = 机制模拟验证（插桩副本，已区分窗口）**：`mechanism-simulation-instrumented-copy`。
+- **E3–E8 + 重建演练 + Job B = 真实冻结模块验证**：`evidence-grade-real-module`（直接导入 SHA 锁定模块）。
+- 验证的是代码持久性语义 + 备份/恢复流程，**不是生产宿主持久性**；「机制在云端隔离环境工作」≠「生产部署已验证」。
+- E7 旧快照恢复：快照后的 nonce 遗忘属**预期**；告警由观测生成；协议层 fail-closed 需重新验证，损失窗口受快照节拍约束（C-4 暂定）。
+- 灾后重建演练：从 review.json 条目重建 idem 库，nonce 不重建、损失窗口如实标注。
+
+## 6. 安全约束核对表（Muse 审核检查点）
+
+- [x] 触发器仅 `workflow_dispatch`，无 push/schedule
+- [x] 顶层 `permissions: contents: read`；两个 job 均未提升权限
+- [x] `actions/upload-artifact`：`retention-days: 7`，path 白名单 = 合成 DB + SHA256SUMS
+- [x] 全程不使用 repository secrets、不生成生产密钥（仅测试密钥派生合成数据）
+- [x] 无付费资源调用（ubuntu-latest 免费额度，标准 actions）
+- [x] 不写入仓库任何文件（无 git add/commit/push 步骤）
+- [x] artifacts 公开可下载声明已写入步骤输出（内容仅合成数据）
+- [x] 冻结模块逐字节副本 SHA 锁定，运行期复核，不修改原模块
+
+## 7. 回滚
 
 验证 workflow 为独立文件：删除 `.github/workflows/sqlite-v1-validation.yml` 即完全回滚；全部状态在 runner 内，零仓库写入、零生产影响。本暂存目录的删除亦零影响。

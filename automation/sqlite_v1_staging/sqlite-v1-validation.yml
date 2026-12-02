@@ -1,15 +1,30 @@
 # SQLite V1 isolation validation workflow (STAGING ONLY - NOT ACTIVE).
-# Authorization: GPT-WB-20261202-17 (first remediation batch, item 2).
+# Authorization: GPT-WB-20261202-18 (second remediation batch, S1-S8).
+# Base: 8dba29d882b807ecf7af265c5243c21ed404c326
 # This file lives OUTSIDE .github/workflows/ and is therefore NOT registered
 # by GitHub. Activating it requires a GPT-adjudicated single-file commit to
 # main (workflow_dispatch registration constraint) - see README.md section 2.
 #
-# Honest labeling (mandated): E1/E2 are MECHANISM-SIMULATION verification on
-# an instrumented copy; E3-E8 run against the frozen reference semantics.
-# This validates code persistence semantics + backup/restore flow, NOT
-# production-host durability, and is NOT production deployment approval.
-# Snapshot cadence "hourly, 31 retained" is TENTATIVE (C-4), not a replay-
-# risk acceptance.
+# S1 FIX: the former step `sqlite3 build/v1/validated.db ".backup ...snapshot.db"`
+# referenced a path the injector never writes to out-dir; sqlite3 CLI silently
+# CREATED an empty DB and OVERWROTE the real 20,480-byte/5-nonce snapshot with a
+# 4,096-byte empty DB while every later step still passed. That step is GONE.
+# The injector alone produces build/v1/snapshot.db via VACUUM INTO (S7), and a
+# gate below fails the job on empty / wrong-schema / wrong-rowcount snapshots.
+#
+# S2 FIX: Job B uses real falsifiable assertions (exact count, schema, replay
+# rejection, unknown acceptance, observed nonce set) plus a negative-control
+# step proving empty/corrupt/wrong-data/truncated snapshots FAIL verification.
+#
+# S3 FIX: both jobs import the SHA-locked REAL frozen module
+# (frozen_ref/review_auth_ed25519.py::PersistentStore). Only E1/E2 are an
+# instrumented mechanism-simulation; E3-E8 and Job B are real-module evidence.
+#
+# Honest labeling: E1/E2 = MECHANISM-SIMULATION (instrumented copy).
+# E3-E8 + Job B = real frozen module. This validates code persistence semantics
+# + backup/restore flow, NOT production-host durability or deployment approval.
+# Snapshot cadence "hourly, 31 retained" is TENTATIVE (C-4), not replay-risk
+# acceptance.
 
 name: sqlite-v1-validation (isolated, manual only)
 
@@ -22,15 +37,19 @@ on:
         default: "full"
         type: string
 
-# Zero repository write needs for the whole V1 validation:
+# Zero repository write needs for the whole V1 validation.
 permissions:
   contents: read
 
+env:
+  EXPECTED_NONCE_COUNT: "5"
+
 jobs:
   inject-and-snapshot:
-    # Job A: build synthetic DB, register nonces/idempotency keys, inject
-    # faults, snapshot with .backup, emit SHA256SUMS + machine-readable JSON.
-    name: "A: inject (E1/E2 = mechanism-simulation; E3-E8 = evidence-grade)"
+    # Job A: build synthetic DB with the REAL PersistentStore, register
+    # nonces/idempotency keys, inject faults, snapshot with VACUUM INTO,
+    # emit SHA256SUMS + machine-readable JSON.
+    name: "A: inject (E1/E2 = mechanism-simulation; E3-E8 = real frozen module)"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -42,8 +61,9 @@ jobs:
 
       - name: "Honest-scope banner: code semantics + backup/restore ONLY, not production host durability"
         run: |
-          echo "::notice::V1 validates DB persistence semantics and backup/restore flow."
+          echo "::notice::V1 validates DB persistence semantics and backup/restore flow on the REAL frozen PersistentStore."
           echo "::notice::E1/E2 are mechanism-simulation on an instrumented copy (lower evidentiary grade)."
+          echo "::notice::E3-E8 and Job B call the SHA-locked real frozen module (nonces/idem, synchronous=FULL)."
           echo "::notice::Artifacts are PUBLIC on a public repo and contain ONLY synthetic test data."
 
       - name: "Run injection suite (E1-E8, synthetic data only)"
@@ -53,10 +73,28 @@ jobs:
             --out-dir build/v1 \
             --fail-nonzero
 
-      - name: "Snapshot + integrity check + SHA256 manifest"
+      # S1 gate: fail on the exact silent-overwrite failure Muse found.
+      - name: "S1 gate: reject empty / wrong-schema / wrong-count snapshot (no sqlite3 .backup)"
         run: |
-          sqlite3 build/v1/validated.db ".backup build/v1/snapshot.db"
-          sqlite3 build/v1/snapshot.db "PRAGMA integrity_check;"
+          test -s build/v1/snapshot.db || { echo "::error::snapshot.db missing or empty"; exit 1; }
+          python - <<'PY'
+          import os, sqlite3, sys
+          sys.path.insert(0, "automation/sqlite_v1_staging/frozen_ref")
+          from review_auth_ed25519 import PersistentStore
+          p = "build/v1/snapshot.db"
+          c = sqlite3.connect(p)
+          assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "integrity_check failed"
+          n = c.execute("SELECT COUNT(*) FROM nonces").fetchone()[0]
+          cols = [r[1] for r in c.execute("PRAGMA table_info(nonces)")]
+          c.close()
+          expected = int(os.environ["EXPECTED_NONCE_COUNT"])
+          assert n == expected, f"expected {expected} nonces, got {n} (empty/overwritten snapshot?)"
+          assert cols == ["nonce", "kid", "task", "review_round", "registered_at"], f"wrong schema: {cols}"
+          print(f"S1 gate OK: nonces={n}, schema={cols}")
+          PY
+
+      - name: "SHA256 manifest (of the injector-produced snapshot, S7 single mechanism)"
+        run: |
           sha256sum build/v1/snapshot.db > build/v1/SHA256SUMS
           cat build/v1/SHA256SUMS
 
@@ -78,10 +116,10 @@ jobs:
           cat build/v1/evidence.json >> "$GITHUB_STEP_SUMMARY" || true
 
   restore-and-replay:
-    # Job B (fresh runner): download artifact, restore snapshot, verify
-    # accepted-nonce replay rejection, idempotency-key hit, E7 stale-snapshot
-    # restore behaviour (fail-closed + alert).
-    name: "B: restore + cross-runner replay rejection"
+    # Job B (fresh runner): download artifact, verify SHA, restore snapshot,
+    # run the three REAL checks, then run reverse controls proving that
+    # empty/corrupt/wrong-data/truncated snapshots FAIL those checks.
+    name: "B: real-module restore + cross-runner replay rejection + negative controls"
     needs: inject-and-snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -102,14 +140,25 @@ jobs:
           cd build/v1
           sha256sum -c SHA256SUMS
 
-      - name: "Cross-runner replay + idempotency + E7 stale-restore checks"
+      - name: "Cross-runner real-module replay + idempotency + observed-set checks"
         run: |
           python automation/sqlite_v1_staging/sqlite_v1_inject.py \
             --verify-against build/v1/snapshot.db \
+            --expected-nonce-count "$EXPECTED_NONCE_COUNT" \
             --out-dir build/v1/verify \
             --fail-nonzero
 
-      - name: "Append verification summary (logs only, not uploaded)"
+      # S2 reverse validation: the checks above must FAIL on bad snapshots.
+      - name: "S2 negative controls: empty/corrupt/wrong-data/truncated snapshots MUST fail"
+        run: |
+          python automation/sqlite_v1_staging/sqlite_v1_inject.py \
+            --negative-controls \
+            --expected-nonce-count "$EXPECTED_NONCE_COUNT" \
+            --out-dir build/v1/negctl \
+            --fail-nonzero
+
+      - name: "Append verification summaries (logs only, not uploaded)"
         if: always()
         run: |
           cat build/v1/verify/evidence.json >> "$GITHUB_STEP_SUMMARY" || true
+          cat build/v1/negctl/negative_controls.json >> "$GITHUB_STEP_SUMMARY" || true
