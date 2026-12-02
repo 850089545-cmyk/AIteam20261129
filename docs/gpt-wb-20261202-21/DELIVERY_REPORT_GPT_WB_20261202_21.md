@@ -99,6 +99,20 @@
 
 冻结模块佐证：`frozen_ref/review_auth_ed25519.py` blob `b37b0f2c…`、`ed25519_verify.py` blob `8562c97e…` 零改动（提交前后均经核验）。
 
+### 4.2 推送后回读记录（提交后追加，事实记录、不再新增承诺）
+
+- 提交 A：`11b22a1fb50e634b181f6896b9cbca755cac7fa0`（20 文件）；推送后经 Contents API 逐文件回读：**20/20 blob 一致且字节级一致**。
+- 提交 B（本报告首次推送）：`e39005873346441bd8cdfb165d84a4b1e67532f2`；本报告回读 blob `82d09313a987179fcabd0b392338214fdc3748d4`，字节级一致。
+- 最终分支 HEAD：`e39005873346441bd8cdfb165d84a4b1e67532f2`（本记录随本批末次提交写入；末次提交自身 SHA 以仓库实际历史为准）。
+- F6 三文件 blob 核验未变：CONFIG.md `e369e8d6…`、state_of_record.json `66b98c73…`、ai_team_v24_test.py `4c4422ff…`；冻结三文件未变：review_queue.py `b7d9313f…`、AUTOMATION_PROMPT_V24.md `455fcc01…`、ai-team-poll.yml `320ff0f1…`。
+
+### 4.2 推送后回读记录（提交后追加，事实记录、不再新增承诺）
+
+- 提交 A：`11b22a1fb50e634b181f6896b9cbca755cac7fa0`（20 文件）；推送后经 Contents API 逐文件回读：**20/20 blob 一致且字节级一致**。
+- 提交 B（本报告首次推送）：`e39005873346441bd8cdfb165d84a4b1e67532f2`；本报告回读 blob `82d09313a987179fcabd0b392338214fdc3748d4`，字节级一致。
+- 最终分支 HEAD：`e39005873346441bd8cdfb165d84a4b1e67532f2`（本记录随本批末次提交写入；末次提交自身 SHA 以仓库实际历史为准）。
+- F6 三文件 blob 核验未变：CONFIG.md `e369e8d6…`、state_of_record.json `66b98c73…`、ai_team_v24_test.py `4c4422ff…`；冻结三文件未变：review_queue.py `b7d9313f…`、AUTOMATION_PROMPT_V24.md `455fcc01…`、ai-team-poll.yml `320ff0f1…`。
+
 ## 5. 授权边界遵守情况
 
 | 禁止项 | 遵守 |
