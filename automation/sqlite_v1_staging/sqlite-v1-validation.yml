@@ -1,0 +1,115 @@
+# SQLite V1 isolation validation workflow (STAGING ONLY - NOT ACTIVE).
+# Authorization: GPT-WB-20261202-17 (first remediation batch, item 2).
+# This file lives OUTSIDE .github/workflows/ and is therefore NOT registered
+# by GitHub. Activating it requires a GPT-adjudicated single-file commit to
+# main (workflow_dispatch registration constraint) - see README.md section 2.
+#
+# Honest labeling (mandated): E1/E2 are MECHANISM-SIMULATION verification on
+# an instrumented copy; E3-E8 run against the frozen reference semantics.
+# This validates code persistence semantics + backup/restore flow, NOT
+# production-host durability, and is NOT production deployment approval.
+# Snapshot cadence "hourly, 31 retained" is TENTATIVE (C-4), not a replay-
+# risk acceptance.
+
+name: sqlite-v1-validation (isolated, manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Injection profile: full (E1-E8) | core (E3-E8 only)"
+        required: false
+        default: "full"
+        type: string
+
+# Zero repository write needs for the whole V1 validation:
+permissions:
+  contents: read
+
+jobs:
+  inject-and-snapshot:
+    # Job A: build synthetic DB, register nonces/idempotency keys, inject
+    # faults, snapshot with .backup, emit SHA256SUMS + machine-readable JSON.
+    name: "A: inject (E1/E2 = mechanism-simulation; E3-E8 = evidence-grade)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: "Honest-scope banner: code semantics + backup/restore ONLY, not production host durability"
+        run: |
+          echo "::notice::V1 validates DB persistence semantics and backup/restore flow."
+          echo "::notice::E1/E2 are mechanism-simulation on an instrumented copy (lower evidentiary grade)."
+          echo "::notice::Artifacts are PUBLIC on a public repo and contain ONLY synthetic test data."
+
+      - name: "Run injection suite (E1-E8, synthetic data only)"
+        run: |
+          python automation/sqlite_v1_staging/sqlite_v1_inject.py \
+            --profile "${{ github.event.inputs.profile || 'full' }}" \
+            --out-dir build/v1 \
+            --fail-nonzero
+
+      - name: "Snapshot + integrity check + SHA256 manifest"
+        run: |
+          sqlite3 build/v1/validated.db ".backup build/v1/snapshot.db"
+          sqlite3 build/v1/snapshot.db "PRAGMA integrity_check;"
+          sha256sum build/v1/snapshot.db > build/v1/SHA256SUMS
+          cat build/v1/SHA256SUMS
+
+      # Upload whitelist (mandated): ONLY the synthetic DB + SHA256 manifest.
+      # JSON evidence and the Markdown report go to the step summary / logs.
+      - name: "Upload artifact (synthetic DB + SHA256SUMS only, 7-day retention)"
+        uses: actions/upload-artifact@v4
+        with:
+          name: sqlite-v1-synthetic-artifacts
+          retention-days: 7
+          path: |
+            build/v1/snapshot.db
+            build/v1/SHA256SUMS
+          if-no-files-found: error
+
+      - name: "Append evidence summary (logs only, not uploaded)"
+        if: always()
+        run: |
+          cat build/v1/evidence.json >> "$GITHUB_STEP_SUMMARY" || true
+
+  restore-and-replay:
+    # Job B (fresh runner): download artifact, restore snapshot, verify
+    # accepted-nonce replay rejection, idempotency-key hit, E7 stale-snapshot
+    # restore behaviour (fail-closed + alert).
+    name: "B: restore + cross-runner replay rejection"
+    needs: inject-and-snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sqlite-v1-synthetic-artifacts
+          path: build/v1
+
+      - name: "Verify SHA256 manifest"
+        run: |
+          cd build/v1
+          sha256sum -c SHA256SUMS
+
+      - name: "Cross-runner replay + idempotency + E7 stale-restore checks"
+        run: |
+          python automation/sqlite_v1_staging/sqlite_v1_inject.py \
+            --verify-against build/v1/snapshot.db \
+            --out-dir build/v1/verify \
+            --fail-nonzero
+
+      - name: "Append verification summary (logs only, not uploaded)"
+        if: always()
+        run: |
+          cat build/v1/verify/evidence.json >> "$GITHUB_STEP_SUMMARY" || true
