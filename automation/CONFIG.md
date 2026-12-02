@@ -77,7 +77,7 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 四个写入点均必须以**读屏障时读到的原始快照 blob sha** 做 CAS，**严禁在写屏障阶段重读当前 sha 顶替**：
 
 | 写入方 | 写入对象 | CAS 依据 | 冲突时 |
-|---|---|---|---|
+|---|---|---|
 | 生产者 | `queue.json` 的 `items` / `blocked` / `version` | 队列 blob sha + `--expect-revision` | 放弃本轮，下一轮重读，不重试 |
 | 消费者领取 / 续租 / 接管 / 清 claim | `queue.json` 的 `claims` / `version` | 队列原始快照 blob sha（HTTP 409） | 放弃本轮，下一轮重读，不重试 |
 | 消费者状态变更 | `tasks/*.md` 状态字段 | 任务文件原始快照 blob sha（HTTP 409） | 放弃，不覆盖已变更的状态 |
@@ -90,7 +90,7 @@ GitHub 官方限制（已核实）：scheduled workflow 最短间隔 5 分钟；
 ### 4.2 心跳间隔 / 续期上限 / 超时退出（C3 最终整改）
 
 | 常量 | 值 | 含义 |
-|---|---|---|---|
+|---|---|---|
 | `CLAIM_TTL_SECONDS` | 7200 | 单次租约有效期；活租约绝不接管 |
 | `CLOCK_SKEW_TOLERANCE_SECONDS` | 300 | 未来时间戳超容差视为 stale |
 | `HEARTBEAT_INTERVAL_SECONDS` | **600** | 两次心跳最小间隔；过早心跳被拒，不写队列、不消耗配额 |
