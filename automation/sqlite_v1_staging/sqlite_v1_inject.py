@@ -2,16 +2,36 @@
 # -*- coding: utf-8 -*-
 """SQLite V1 isolation validation - REAL frozen module verification + fault injection.
 
-Authorization : GPT-WB-20261202-19 (third targeted remediation batch, Muse report 0bad4e4d).
-Prior batch   : GPT-WB-20261202-18 (S1-S8), base 8dba29d882b807ecf7af265c5243c21ed404c326.
+Authorization : GPT-WB-20261202-20 (fourth/final targeted closure batch, Muse report dc5933a0).
+Prior batches : GPT-WB-20261202-18 (S1-S8, base 8dba29d8) / -19 (R-S3/E8/P-C/M1, base e006e152).
 Status        : STAGING for Muse review - execution NOT authorized (no cloud runner).
+
+Fourth-batch additions (R-B0/R-B1/R-C3; see docs/gpt-wb-20261202-20/):
+  R-B0 EnospcFault no longer switches journal_mode=DELETE: E8b now runs in
+      the SAME WAL mode as production (the prior DELETE switch was an
+      unnecessary deviation; SQLite produces the identical SQLITE_FULL,
+      extended code 13, in WAL mode - confirmed by Muse part-B P1/P7 and
+      the coordinator's independent probe).
+  R-B1 E8b now asserts, inside its own evidence: (i) a multi-row transaction
+      that hits SQLITE_FULL leaves NO partial rows (atomic rollback), and
+      (ii) after the cap is lifted the probe nonce is accepted once and a
+      replay of it is rejected (post-recovery semantics intact).
+  R-C3 the synthetic TEST_SECRET is NO LONGER committed. The script reads it
+      from the environment (os.environ["TEST_SECRET"]) and fails fast with
+      a clear error when absent - no hardcoded fallback value. The workflow
+      generates it at runtime (secrets.token_hex) into the runner env,
+      masked, never echoed to logs or Step Summary. The value is a synthetic
+      derivation seed for public test material, NOT a production credential.
+  M-B1/M-B2 header/detail wording fixes (progress-handler residue removed;
+      E8a claims 'no accepted state' rather than 'no partial commit').
 
 Third-batch additions (R-E8a/R-E8b, M1, P-C4, M6; see docs/gpt-wb-20261202-19/):
   E8a read-only write failure (kept, real-module evidence).
-  E8b ENOSPC ISOLATED simulation: a sqlite3 progress-handler fault injects
-      OperationalError 'database or disk is full' at the SQLite write layer -
-      the host disk is NEVER actually filled. No erroneous acceptance, no
-      partial commit, DB usable again after the fault is removed.
+  E8b ENOSPC ISOLATED simulation: PRAGMA max_page_count caps the isolated
+      test DB so a page-needing write raises the GENUINE SQLite
+      'database or disk is full' (SQLITE_FULL, extended code 13) - the host
+      disk is NEVER actually filled. No erroneous acceptance, no partial
+      commit, DB usable again after the fault is removed.
   E8c explicit test-harness caller mapping: any non-True outcome (False,
       IntegrityError, ANY other sqlite3.Error) maps to a structured REJECTED
       result and is actually verified. This wrapper is TEST HARNESS ONLY and
@@ -34,10 +54,15 @@ S1-S8 remediation implemented here (see docs/gpt-wb-20261202-18/S1_S8_REMEDIATIO
       V2 replay-rejected + unknown-accepted + idem-rejected, V3 observed nonce
       set matches the expected set. Negative controls prove empty / corrupt /
       wrong-data / truncated snapshots FAIL (--negative-controls).
-  S3  Imports the REAL frozen module (byte-identical SHA-locked vendored copy of
-      wb-work/antiforgery-impl/review_auth_ed25519.py::PersistentStore). Real
-      tables 'nonces'/'idem' and PRAGMA synchronous=FULL are asserted at runtime.
-      Only E1/E2 use an instrumented copy and are graded mechanism-simulation.
+  S3  Imports the REAL frozen module. Identity standard (R-S3, GPT-19 path 1):
+      byte-identical to the REVIEWED originals archived on the 07-report
+      branch (introduced by commits 6a2c938a / f287b7f2, see
+      frozen_ref/FROZEN_MODULE_SHA256.json identity_standard block); the
+      original local provenance (wb-work/antiforgery-impl/) was NOT
+      independently verified and is a recorded evidence boundary. Real
+      tables 'nonces'/'idem' and PRAGMA synchronous=FULL are asserted at
+      runtime. Only E1/E2 use an instrumented copy and are graded
+      mechanism-simulation.
   S4  E1 (BEGIN IMMEDIATE->INSERT) and E2 (INSERT->COMMIT) use DISTINCT child
       code paths; delay_hook is an effective, TIMED injection point (enter/armed
       markers, parent verifies elapsed >= delay before SIGKILL).
@@ -51,13 +76,14 @@ S1-S8 remediation implemented here (see docs/gpt-wb-20261202-18/S1_S8_REMEDIATIO
   S8  Written design for an independent test repository:
       docs/gpt-wb-20261202-18/INDEPENDENT_TEST_REPO_DESIGN.md (no repo created).
 
-Synthetic data only: nonces/keys derived from TEST_SECRET; no production keys,
-no real business data, no network, no paid resources.
+Synthetic data only: nonces/keys derived from TEST_SECRET (provided via the
+environment at runtime; never committed). No production keys, no real
+business data, no network, no paid resources.
 
 Exit code 0 = all selected checks passed; 1 = any failure (use --fail-nonzero
 in CI so a red step actually stops the job).
 
-Usage:
+Usage (TEST_SECRET must be set in the environment):
   python sqlite_v1_inject.py --profile full|core --out-dir build/v1 --fail-nonzero
   python sqlite_v1_inject.py --verify-against build/v1/snapshot.db --expected-nonce-count 5 \
       --out-dir build/v1/verify --fail-nonzero
@@ -91,10 +117,27 @@ from review_auth_ed25519 import PersistentStore  # noqa: E402
 
 FROZEN_REAL_SHA256 = "61655d32621dbceb349746567fd340ec7a77307afd6022e03447bb89b5cb99aa"
 FROZEN_DEP_SHA256 = "638822e892b8999fb917dd510a9add3680458aa24ba3b79a37c579ea2ab15d14"
-BASE_COMMIT = "e006e1523f5589a8a393435259b96e9ffc099a93"  # expected base; cross-check only (P-C4)
+BASE_COMMIT = "ccc536914ccaf5209428584abce683bc95550358"  # expected base; cross-check only (P-C4)
 SNAPSHOT_MECHANISM = "VACUUM INTO"
 
-TEST_SECRET = "sqlite-v1-synthetic-test-secret-NOT-A-PRODUCTION-KEY"
+def _load_test_secret() -> str:
+    """R-C3: the synthetic test secret comes from the environment, NEVER from
+    a committed literal. There is deliberately NO hardcoded fallback: without
+    TEST_SECRET set the script refuses to run (fail fast, clear message).
+    The value is a synthetic derivation seed for public test material -
+    NOT a production credential - but it is still masked in CI and never
+    echoed to logs, Step Summary, or long-term evidence."""
+    secret = os.environ.get("TEST_SECRET")
+    if not secret:
+        sys.stderr.write(
+            "ERROR: TEST_SECRET is not set. The synthetic test key is generated\n"
+            "at runtime by the workflow (secrets.token_hex) and never committed.\n"
+            "Export TEST_SECRET locally before running this script.\n")
+        raise SystemExit(1)
+    return secret
+
+
+TEST_SECRET = _load_test_secret()
 KID = "test-kid-synthetic-v1"
 FRESHNESS_WINDOW_HOURS = 24
 EXPECTED_ACCEPTED_NONCES = 5
@@ -550,8 +593,8 @@ def e8a_write_failure_readonly_failclosed(tmp: Path) -> dict:
         os.chmod(bad, 0o644)
     no_accepted = reader.nonce_seen(probe) is False
     ok = (outcome is not True) and (escaped is not None) and no_accepted
-    detail = (f"query-only DB -> raw sqlite error={escaped}; no accepted state, "
-              "no partial commit")
+    detail = (f"query-only DB -> raw sqlite error={escaped}; no accepted state "
+              "(single-row write; multi-row atomicity is asserted in E8b)")
     reader.close()
     return {"ok": ok, "detail": detail, "raw_outcome": str(outcome), "raw_exception": escaped}
 
@@ -566,15 +609,20 @@ class EnospcFault:
     error class a real disk-full produces. The host disk is NEVER filled:
     the fault is confined to one ~20 KB synthetic test file.
 
-    Honest labeling: max_page_count requires rollback-journal mode
-    (`PRAGMA journal_mode=DELETE` is switched for this isolated test DB only;
-    production runs WAL). The error class and the store's failure semantics
-    are the real ones; the physical cause is simulated.
+    R-B0 (Muse 19A, part (d)): NO journal_mode switch. The store stays in
+    its production journal_mode=WAL for the entire fault - the earlier
+    'max_page_count requires rollback-journal mode' premise was REFUTED by
+    Muse part-B P1/P7 and the coordinator's independent probe: WAL-mode
+    capped DBs produce the identical SQLITE_FULL with the identical extended
+    code 13. Honest labeling: the error class and the store's failure
+    semantics are the real ones; the physical cause (disk space exhaustion)
+    is simulated.
     """
 
     def __init__(self, store: PersistentStore):
         self.conn = store._conn()
-        self.conn.execute("PRAGMA journal_mode=DELETE")  # isolated test DB only
+        # R-B0: no PRAGMA journal_mode=DELETE here - WAL is kept, matching
+        # the frozen module's production configuration exactly.
         page_count = self.conn.execute("PRAGMA page_count").fetchone()[0]
         self.conn.execute(f"PRAGMA max_page_count={page_count}")  # no growth allowed
 
@@ -604,10 +652,16 @@ def e8b_enospc_isolated_failclosed(tmp: Path) -> dict:
 
     The REAL register_nonce must not accept, must not leave a partial row,
     and the DB must remain fully usable after the fault is removed.
+    R-B0: runs entirely in production journal_mode=WAL (no DELETE switch).
+    R-B1: additionally asserts inside its own evidence (i) a multi-row
+    transaction that hits SQLITE_FULL leaves NO partial rows (atomic
+    rollback), and (ii) after the cap is lifted the probe nonce is accepted
+    once and a replay of it is rejected (post-recovery semantics intact).
     Grade: mechanism-simulation (physical cause simulated; error class real).
     """
     db = tmp / "e8b.db"
     store = open_store(db)
+    journal_at_fault = store._conn().execute("PRAGMA journal_mode").fetchone()[0]
     seed = synth_nonce(310)
     assert store.register_nonce(seed, KID, "tasks/synth-e8b.md", 1) is True
     fault = EnospcFault(store)
@@ -622,22 +676,53 @@ def e8b_enospc_isolated_failclosed(tmp: Path) -> dict:
     probe_absent_during_fault = store.nonce_seen(probe) is False
     seed_intact = store.nonce_seen(seed) is True
     integrity_after_fault = integrity_ok(db)
+
+    # R-B1 (i): a multi-row transaction that hits SQLITE_FULL must be atomic -
+    # after rollback NO fill row may survive (Muse part-B probe P4).
+    conn = store._conn()
+    fill_rows_before = conn.execute("SELECT COUNT(*) FROM nonces WHERE nonce LIKE 'enospc-fill-%'").fetchone()[0]
+    conn.execute("BEGIN IMMEDIATE")
+    multi_error = None
+    try:
+        conn.execute("INSERT INTO nonces(nonce,kid,task,review_round,registered_at) VALUES(?,?,?,?,?)",
+                     ("enospc-multi-1", KID, "x" * 3500, 1, 0.0))
+        conn.execute("INSERT INTO nonces(nonce,kid,task,review_round,registered_at) VALUES(?,?,?,?,?)",
+                     ("enospc-multi-2", KID, "x" * 3500, 1, 0.0))
+        conn.commit()
+    except sqlite3.Error as exc:
+        multi_error = type(exc).__name__ + ": " + str(exc)
+        conn.rollback()
+    fill_rows_after = conn.execute("SELECT COUNT(*) FROM nonces WHERE nonce LIKE 'enospc-fill-%'").fetchone()[0]
+    multi_rows_present = conn.execute(
+        "SELECT COUNT(*) FROM nonces WHERE nonce IN ('enospc-multi-1','enospc-multi-2')").fetchone()[0]
+    multi_atomic = (multi_error is not None and "disk is full" in multi_error
+                    and multi_rows_present == 0)
+
     fault.cleanup()
     usable_after_fault = store.register_nonce(probe, KID, big_task, 1) is True
+    # R-B1 (ii): post-recovery semantics - probe accepted once, replay rejected.
+    replay_rejected_after_recovery = store.register_nonce(probe, KID, big_task, 1) is False
     store.close()
     is_disk_full = "disk is full" in (fill_error or "") and "disk is full" in (escaped or "")
+    wal_kept = journal_at_fault == "wal"
     ok = (outcome is not True and escaped is not None and is_disk_full
           and probe_absent_during_fault and seed_intact
-          and integrity_after_fault and usable_after_fault)
-    detail = (f"ENOSPC fault (isolated, host disk never filled) -> fill write stopped "
-              f"with [{fill_error}]; probe write failed with [{escaped}]; probe NOT "
+          and integrity_after_fault and usable_after_fault
+          and multi_atomic and replay_rejected_after_recovery and wal_kept)
+    detail = (f"ENOSPC fault (isolated, host disk never filled, journal_mode kept "
+              f"at '{journal_at_fault}' per R-B0) -> fill write stopped with "
+              f"[{fill_error}]; probe write failed with [{escaped}]; probe NOT "
               f"accepted during fault={probe_absent_during_fault}; seed row intact="
-              f"{seed_intact}; integrity ok after fault={integrity_after_fault}; DB "
-              f"fully usable after fault removed (probe accepted on retry)="
-              f"{usable_after_fault}")
+              f"{seed_intact}; integrity ok after fault={integrity_after_fault}; "
+              f"multi-row transaction atomic (no partial rows after SQLITE_FULL)="
+              f"{multi_atomic}; DB fully usable after cap lifted (probe accepted "
+              f"on retry)={usable_after_fault}; probe replay then rejected="
+              f"{replay_rejected_after_recovery}")
     return {"ok": ok, "detail": detail, "raw_outcome": str(outcome),
             "raw_exception": escaped, "fill_stopped_by": fill_error,
-            "mechanism": "PRAGMA max_page_count cap -> genuine SQLite SQLITE_FULL"}
+            "multi_tx_error": multi_error,
+            "journal_mode_at_fault": journal_at_fault,
+            "mechanism": "PRAGMA max_page_count cap -> genuine SQLite SQLITE_FULL (WAL mode kept, R-B0)"}
 
 
 def harness_caller_register_nonce(store: PersistentStore, nonce: str, kid: str,
@@ -805,7 +890,7 @@ def run_injection(profile: str, out_dir: Path) -> int:
     passed = [c.result() for c in cases]
     failed = [x for x in passed if not x["passed"]]
     evidence = {
-        "authorization": "GPT-WB-20261202-19",
+        "authorization": "GPT-WB-20261202-20",
         "run": run_metadata(),  # P-C4: actual run facts
         "validation_scope": ("DB persistence semantics + backup/restore flow on the REAL frozen "
                              "PersistentStore; NOT production-host durability; NOT production deployment"),
@@ -923,7 +1008,7 @@ def verify_snapshot(snapshot: Path, expected_nonce_count: int, out_dir: Path) ->
 
     evidence = {
         "validation_scope": "cross-runner restore/replay verification on the synthetic artifact",
-        "authorization": "GPT-WB-20261202-19",
+        "authorization": "GPT-WB-20261202-20",
         "run": run_metadata(),  # P-C4: actual run facts
         "artifact_snapshot": {"sha256": sha256_file(snapshot) if file_ok else None,
                               "bytes": snapshot.stat().st_size if file_ok else 0},  # P-C4
@@ -993,7 +1078,7 @@ def run_negative_controls(out_dir: Path, expected_nonce_count: int) -> int:
         "purpose": ("S2 reverse validation + M1 regression: empty/corrupt/wrong/truncated/"
                     "old-schema snapshots MUST fail Job B with explicit FAIL evidence "
                     "and a nonzero exit, never silently, never crash-without-report"),
-        "authorization": "GPT-WB-20261202-19",
+        "authorization": "GPT-WB-20261202-20",
         "run": run_metadata(),  # P-C4: actual run facts
         "generated_at": iso(NOW),
         "cases": cases,

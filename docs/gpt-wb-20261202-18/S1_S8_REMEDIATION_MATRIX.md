@@ -35,8 +35,8 @@
 |---|---|
 | Muse 裁定 | 所谓"冻结代码原样"测试从不引用 `review_auth_ed25519.py` / `PersistentStore`；自造表名 `nonce_store`/`idem_store`、无 `synchronous=FULL`；E3–E8"证据级"分级不成立。 |
 | 整改前 | 脚本自写 `register_nonce`/`register_idem`，表 `nonce_store`/`idem_store`，仅 `journal_mode=WAL`。 |
-| 整改后 | ① 新增 `frozen_ref/` 逐字节副本（SHA `61655d32…` / `638822e8…`，`cp` + `sha256sum` + `cmp` 校验）；② `from review_auth_ed25519 import PersistentStore` 直接导入；③ 运行期断言真实表 `nonces` 列 `[nonce,kid,task,review_round,registered_at]`、`idem` 列 `[k,record,accepted_at]`、`synchronous=2 (FULL)`、`journal_mode=wal`；④ 证据 JSON 记录 SHA 与 `sha256_locked_match=true`。 |
-| 真实模块定位 | 原路径 `wb-work/antiforgery-impl/review_auth_ed25519.py`（位于另一工作区 `2026-12-02-03-21-33`）；生产仓库内本不存在该模块，故以 SHA 锁定逐字节副本方式引用，未修改原文件。 |
+| 整改后 | ① 新增 `frozen_ref/` 逐字节副本（SHA `61655d32…` / `638822e8…`，`cp` + `sha256sum` + `cmp` 校验）【订正指引，GPT-WB-20261202-20/R-A3：此处的「逐字节副本」指**与 07-report 分支已审核原件逐字节一致**；原始本地出处 `wb-work/antiforgery-impl/` 未获独立核实，完整口径见第二批交付报告附录 A 与 `docs/gpt-wb-20261202-19/S3_EVIDENCE_CORRECTION.md`】；② `from review_auth_ed25519 import PersistentStore` 直接导入；③ 运行期断言真实表 `nonces` 列 `[nonce,kid,task,review_round,registered_at]`、`idem` 列 `[k,record,accepted_at]`、`synchronous=2 (FULL)`、`journal_mode=wal`；④ 证据 JSON 记录 SHA 与 `sha256_locked_match=true`。 |
+| 真实模块定位 | 原路径 `wb-work/antiforgery-impl/review_auth_ed25519.py`（位于另一工作区 `2026-12-02-03-21-33`）【订正指引，GPT-WB-20261202-20/R-A3：同一性标准实为 **07-report 分支已审核原件**；该路径为所称原始出处，未获独立核实】；生产仓库内本不存在该模块，故以 SHA 锁定逐字节副本方式引用，未修改原文件。 |
 | 证据 | `/tmp/v1full/evidence.json`：`frozen_module.sha256=61655d32…`、`sha256_locked_match=true`、`table_columns` 为真实列名、`synchronous_is_FULL=true`。 |
 | 判定 | 已整改，E3–E8 与 Job B 为真实模块证据；E1/E2 仍诚实标注机制模拟。 |
 
@@ -94,11 +94,15 @@
 |---|---|---|
 | S1 | ✅ | 删除 `.backup` + S1 门禁 + 20,480B 快照 |
 | S2 | ✅ | 3 条可伪断言 + 4 类坏快照 FAIL + valid PASS |
-| S3 | ✅ | SHA 锁定真实模块导入 + 真实表/PRAGMA 断言 |
+| S3 | ✅【订正指引 R-A3】 | SHA 锁定真实模块导入 + 真实表/PRAGMA 断言；✅ 限于「与 07-report 已审核原件逐字节一致」口径（原始本地出处未获独立核实），见下注 |
 | S4 | ✅ | E1/E2 分叉窗口 + 实测 delay 0.3019/0.3016s |
 | S5 | ✅ | E1–E8 按原编号补齐 + 9/9 本地通过 |
 | S6 | ✅ | 观测差集告警 + 无损失对照组 |
 | S7 | ✅ | VACUUM INTO 单一机制 + 选型依据 |
 | S8 | ✅ | 独立测试仓库书面设计（未创建仓库） |
+
+> **订正注（R-A3，GPT-WB-20261202-20）**：本表 S3 行汇总表与正文中原有的**无条件 ✅**须按下述口径限定：S3 的技术同一性标准为 07-report 分支已审核原件（blob `b37b0f2c…`/`8562c97e…`，引入提交 `6a2c938a…`/`f287b7f2…`），frozen_ref 副本与其逐字节一致；**原始本地出处 `wb-work/antiforgery-impl/` 未获独立核实**，属已记录的证据边界。原文保留不改，完整降级口径见第二批交付报告附录 A。
+>
+> **订正注补充（GPT-WB-20261202-20）**：Muse 19-A（`dc5933a0`）对第二批 S1–S8 的最终结论为：7 项满足、S3/S5 部分满足（S3 残余为表述层、S5 需第三批补齐 E3–E8 之外的缺口）。本表写于第三批整改前，反映当时的整改完成度；后续批次的最终验收结论以 Muse 各批次报告为准。
 
 **本轮整改不涉及**：D8 文字问题、`risk_ref` 说明、`queue_json_version` 字段、CI 动态统计（列入后续维护清单）。

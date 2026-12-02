@@ -1,11 +1,13 @@
-# SQLite V1 隔离验证 — 暂存材料（GPT-WB-20261202-18 第二批整改；GPT-WB-20261202-19 第三批增补）
+# SQLite V1 隔离验证 — 暂存材料（GPT-WB-20261202-18 第二批整改；GPT-WB-20261202-19 第三批增补；GPT-WB-20261202-20 第四批收尾）
 
 > **状态：仅暂存待审，未激活、未执行、未上云。**
 > 本目录文件是 GPT-WB-20261202-17 准备的暂存材料，经 Muse 最终报告
 > `AUDIT_17A_SUPPLEMENTARY_FINAL.md`（commit `e89e182e`）S1–S8 裁定后，由
 > **GPT-WB-20261202-18** 授权第二批整改（基准 `8dba29d8`，实施前已核验远端 HEAD）；再经 Muse
 > 验收报告 `AUDIT_18A_BATCH2_ACCEPTANCE.md`（commit `0bad4e4d`）裁定后，由
-> **GPT-WB-20261202-19** 授权第三批定向整改（基准 `e006e152`，实施前已核验远端 HEAD 仍为该值）。
+> **GPT-WB-20261202-19** 授权第三批定向整改（基准 `e006e152`，实施前已核验远端 HEAD 仍为该值）；
+> 再经 Muse 最终报告 `AUDIT_19A_BATCH3_ACCEPTANCE.md`（commit `dc5933a0`）裁定后，由
+> **GPT-WB-20261202-20** 授权第四批定向收尾（基准 `ccc53691`，实施前已核验远端 HEAD 仍为该值）。
 > **本目录不在 `.github/workflows/` 内，GitHub 不会注册或触发其中任何 workflow；执行须待 Muse 复审通过 + GPT 后续指令。**
 
 ## 1. 授权与裁决状态
@@ -13,9 +15,12 @@
 - 授权链：GPT-WB-20261202-14（方案）→ Muse 审核 → GPT-WB-20261202-16（修订）→ Muse 差异审核通过 →
   GPT-WB-20261202-17（第一批执行，停止执行并上报）→ Muse 最终报告 `e89e182e`（S1–S8）→
   GPT-WB-20261202-18（第二批整改）→ Muse 验收报告 `0bad4e4d`（7 满足 + S3/S5 部分满足；E8 缺口；P-C1–P-C5）→
-  **GPT-WB-20261202-19（第三批定向整改，本轮）**。
-- 第三批整改范围：R-S3（S3 证据表述降级，同一性标准 = 07-report 已审核原件）；R-E8a/E8b（ENOSPC 隔离模拟 + rejected 映射）；
-  P-C1–P-C5（独立仓库设计补强）；M1（失败报告）；R-D1–R-D3 与 M2/M6 文字及字段订正。
+  GPT-WB-20261202-19（第三批定向整改）→ Muse 最终报告 `dc5933a0`（不通过-有条件：R-B0/R-C1/R-C2/R-C3/R-C4 + R-A3/A4/A5）→
+  **GPT-WB-20261202-20（第四批定向收尾，本轮）**。
+- 第四批整改范围：R-B0（E8b 删除 journal_mode=DELETE 切换，全程 WAL）+ R-B1（多行事务原子性与恢复后重放拒绝断言）；
+  R-C1（新增独立跨运行检索 workflow 文件，暂存不激活）；R-C3（测试密钥运行时生成实际改码）；R-C2（长期归档落点：
+  `sqlite-v1-validation` 仓库 `evidence/archive` 分支）；R-C4（P-C5 前提明文复述）；R-A3/R-A4/R-A5（证据订正）；
+  R-C5/R-C6/R-C7、R-A1/R-A2、M-19-1、M-B1/M-B2（文字与文档残留订正）。
 - 第二批授权边界（原文内化）：仅测试分支暂存材料与书面设计；不修改真实冻结功能模块；不修改已验收 F6；
   不修改 main、不合并 PR #7；不创建独立测试仓库、不启动云端 SQLite；不启动 D4、不接 Gmail、不购买服务。
 - D8 文字问题、`risk_ref` 说明、`queue_json_version` 字段、CI 动态统计列入后续维护清单，本轮不单独修改。
@@ -34,9 +39,10 @@
 
 | 文件 | 用途 | 激活后目标路径 |
 |---|---|---|
-| `sqlite-v1-validation.yml` | 验证 workflow（workflow_dispatch 仅手动；`contents: read`；Job A 注入+快照+**S1 快照门禁**，Job B 恢复+真实断言+**S2 反向控制**） | `.github/workflows/sqlite-v1-validation.yml` |
+| `sqlite-v1-validation.yml` | 验证 workflow（workflow_dispatch 仅手动；`contents: read`；Job A 注入+快照+**S1 快照门禁**+**R-C3 运行时生成合成测试密钥**，Job B 恢复+真实断言+**S2 反向控制**） | `.github/workflows/sqlite-v1-validation.yml` |
+| `sqlite-v1-crossrun-retrieval.yml` | **R-C1 跨运行检索 workflow**（第四批新增，暂存不激活）：显式 `source_run_id` 四重校验（源运行状态/代码 SHA/artifact 身份/SHA-256）+ 恢复验证；仅 `contents: read` + `actions: read`；任何失败即停、不回退为空库或当前 run 快照 | `.github/workflows/sqlite-v1-crossrun-retrieval.yml` |
 | `sqlite_v1_inject.py` | 故障注入与验证脚本：**直接导入 SHA 锁定的真实冻结模块**；E1–E8 + 重建演练；负向控制；失败非零退出 | `automation/sqlite_v1_staging/sqlite_v1_inject.py`（随仓库检出） |
-| `frozen_ref/review_auth_ed25519.py` | 真实冻结模块逐字节副本（SHA-256 `61655d32…`），S3 要求直接引用而非重写仿造 | 同目录（随仓库检出） |
+| `frozen_ref/review_auth_ed25519.py` | 真实冻结模块逐字节副本（SHA-256 `61655d32…`），S3 要求直接引用而非重写仿造。**口径（R-S3/R-A1 订正）**：与 07-report 分支已审核原件逐字节一致；原始本地出处（`wb-work/antiforgery-impl/`）未获独立核实 | 同目录（随仓库检出） |
 | `frozen_ref/ed25519_verify.py` | 上述模块的纯 Python 依赖逐字节副本（SHA-256 `638822e8…`） | 同目录 |
 | `frozen_ref/FROZEN_MODULE_SHA256.json` | SHA 锁定清单：原始路径、SHA、字节数、表结构、PRAGMA、边界声明 | 同目录 |
 | `E1E2_SIMULATION_LABELING.md` | E1/E2 插桩副本差异清单、E1/E2 窗口区分、证据效力分级标注 | 同目录 |
@@ -74,14 +80,14 @@
 
 ## 6. 安全约束核对表（Muse 审核检查点）
 
-- [x] 触发器仅 `workflow_dispatch`，无 push/schedule
-- [x] 顶层 `permissions: contents: read`；两个 job 均未提升权限
-- [x] `actions/upload-artifact`：`retention-days: 7`，path 白名单 = 合成 DB + SHA256SUMS
-- [x] 全程不使用 repository secrets、不生成生产密钥（仅测试密钥派生合成数据）
+- [x] 触发器仅 `workflow_dispatch`，无 push/schedule（两个 workflow 文件均如此；检索 workflow 额外要求显式 `source_run_id`）
+- [x] 顶层 `permissions: contents: read`；检索 workflow 仅额外追加 `actions: read`（跨 run 下载 artifact 的最小必需权限）
+- [x] `actions/upload-artifact`：`retention-days: 7`，path 白名单 = 合成 DB + SHA256SUMS + 合成测试密钥（R-C3 同 run 传递；合成派生种子、非生产凭据）
+- [x] **R-C3：测试密钥运行时临时生成（实际改码实现）**：脚本从环境变量读取（无硬编码回退，缺失即报错）；workflow `token_hex` 生成、`::add-mask::` 掩蔽、不回显日志/Step Summary；仓库内无任何硬编码密钥值
 - [x] 无付费资源调用（ubuntu-latest 免费额度，标准 actions）
 - [x] 不写入仓库任何文件（无 git add/commit/push 步骤）
 - [x] artifacts 公开可下载声明已写入步骤输出（内容仅合成数据）
-- [x] 冻结模块逐字节副本 SHA 锁定，运行期复核，不修改原模块
+- [x] 冻结模块与已审核原件逐字节一致（同一性标准为 07-report 原件；原始本地出处未获独立核实），SHA 锁定 + 运行期复核，不修改原模块
 
 ## 7. 回滚
 

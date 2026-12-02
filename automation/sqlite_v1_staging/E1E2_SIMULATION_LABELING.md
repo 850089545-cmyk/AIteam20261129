@@ -11,7 +11,7 @@
 | E1（`BEGIN IMMEDIATE`→`INSERT` 窗口崩溃） | **插桩副本**（分叉路径 A） | `mechanism-simulation-instrumented-copy` | 只证明事务机制正确性：窗口内 kill -9 后无部分状态残留。**不是**生产宿主崩溃测试 |
 | E2（`INSERT`→`COMMIT` 窗口崩溃） | **插桩副本**（分叉路径 B） | `mechanism-simulation-instrumented-copy` | 同上 |
 | E3–E7、E8a、重建演练、Job B | **真实冻结模块**（`frozen_ref/review_auth_ed25519.py::PersistentStore`，SHA `61655d32…`） | `evidence-grade-real-module` | 直接导入真实模块，真实表 `nonces`/`idem`，`synchronous=FULL`（E8a 的只读故障为真实 SQLite `query_only` 路径） |
-| E8b（ENOSPC 隔离模拟） | 真实冻结模块 + **模拟物理成因** | `mechanism-simulation-fault-injected` | 错误类别与失败语义是**真实 SQLite `SQLITE_FULL`**（`OperationalError: database or disk is full`）；仅物理成因（磁盘空间）以 `PRAGMA max_page_count` 在隔离的 ~20 KB 测试库内模拟，宿主磁盘从不填满；该模拟需临时切换 `journal_mode=DELETE`（仅此隔离测试库，生产为 WAL） |
+| E8b（ENOSPC 隔离模拟） | 真实冻结模块 + **模拟物理成因** | `mechanism-simulation-fault-injected` | 错误类别与失败语义是**真实 SQLite `SQLITE_FULL`**（`OperationalError: database or disk is full`）；仅物理成因（磁盘空间）以 `PRAGMA max_page_count` 在隔离的 ~20 KB 测试库内模拟，宿主磁盘从不填满。**R-B0（GPT-WB-20261202-20）**：已删除 `journal_mode=DELETE` 切换，E8b 全程保持与生产一致的 WAL 模式（Muse 19-A 分项 B P1/P7 与协调员独立探针证实 WAL 下同一封顶产生逐字相同的 SQLITE_FULL，扩展码 13）；**R-B1**：E8b 自身断言已补入多行事务原子性（SQLITE_FULL 后回滚无部分行）与恢复后重放拒绝 |
 
 ## 2. E1/E2 故障窗口区分（S4 核心）
 
@@ -78,7 +78,7 @@ Muse 裁定原脚本 E1/E2 走同一代码路径（子进程总在 `INSERT` 后�
 | 子用例 | 被测对象 | evidence_grade | 效力与边界 |
 |---|---|---|---|
 | E8a 只读写失败 | 真实 `register_nonce` + 真实 SQLite `query_only` | `evidence-grade-real-module` | 异常逃逸、无已接受状态、无部分提交；保留自第二批 |
-| E8b ENOSPC 隔离模拟 | 真实 `register_nonce` + 真实 SQLite `SQLITE_FULL`（物理成因模拟） | `mechanism-simulation-fault-injected` | `OperationalError: database or disk is full` 为 SQLite 真实错误类别；填充写入与探测写入均被拒绝、种子行完好、完整性 ok、解除上限后可继续写入。**不是**真实宿主磁盘满；`max_page_count` 机制需隔离库临时 `journal_mode=DELETE` |
+| E8b ENOSPC 隔离模拟 | 真实 `register_nonce` + 真实 SQLite `SQLITE_FULL`（物理成因模拟） | `mechanism-simulation-fault-injected` | `OperationalError: database or disk is full` 为 SQLite 真实错误类别；填充写入与探测写入均被拒绝、种子行完好、完整性 ok、解除上限后可继续写入。**不是**真实宿主磁盘满。**R-B0（GPT-WB-20261202-20）订正**：原第三批版本的 `journal_mode=DELETE` 切换已删除（该前提「max_page_count 需回滘日志模式」经 Muse 19-A 实测不成立），现全程 WAL；R-B1 补入多行事务原子性与恢复后重放拒绝断言 |
 | E8c 调用层 rejected 映射 | **测试调用层包装器** `harness_caller_register_nonce` | `test-harness-caller-contract` | 显式代码契约（非文字主张）：`True→accepted`；`False/IntegrityError→rejected(duplicate)`；**任何其他 `sqlite3.Error→rejected(write_failure_fail_closed)`**；4 场景（重复/新 nonce/只读/ENOSPC）实测映射匹配 |
 
 **测试调用层契约 ≠ 生产调用层（不得混淆）**：E8c 的包装器是**测试专有代码**，仅证明「若调用方按此契约包装，则任何写失败都会映射为结构化 rejected」。**未来生产调用层**（生产接收端如何包装 `register_nonce`）是另一项尚未授权、尚未实现的工作（属第 3 批 C-5 范围）；本验证不以测试包装器冒充生产实现，生产调用层行为在本轮**未被验证**。

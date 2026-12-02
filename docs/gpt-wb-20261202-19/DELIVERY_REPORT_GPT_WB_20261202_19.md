@@ -15,7 +15,7 @@
 |---|---|
 | **S3 证据订正（R-S3）** | 接受 07-report 分支已审核原件为同一性标准；新增专项文档补齐历史提交（`6a2c938a…`/`f287b7f2…`）与完整 SHA；说明两个本地工作区时间戳差异（四点书面说明）；第二批交付报告追加附录 A 将 S3 ✅ 降级为「与已审核原件逐字节一致；原始本地出处未获独立核实」；SHA 清单新增 `identity_standard` 块；未重复上传原件 |
 | **E8 阻断项（R-E8a/R-E8b）** | E8 拆为三子用例：E8a 只读路径（保留）；E8b ENOSPC 隔离模拟（`max_page_count` 封顶隔离测试库 → **真实 SQLite `SQLITE_FULL`**，宿主磁盘从不填满，~20 KB 隔离文件；无错误接受、无部分提交、解除后可继续写入）；E8c 测试调用层显式 rejected 映射（代码级契约：任何非 True 结果→结构化 rejected，4 场景实测）并**明确标注测试专有、非生产调用层** |
-| **P-C1–P-C5** | 设计文档重写：P-C1 指定源 run-id 跨运行检索方案（最小 `actions: read`、源运行/代码版本/artifact 身份/完整 SHA-256 四重校验、不冒充跨运行）+ 7 天临时快照 / ≥90 天脱敏哈希归档 / 原始 DB 不长期公开；P-C2 来源与证据效力上限订正；P-C3 测试密钥运行时临时生成 + 提交前扫描 + secret scanning/push protection + 日志与 Step Summary 排除规则；P-C4 字段已实际实现（见下）；P-C5 建库与执行分别独立 GPT 授权 |
+| **P-C1–P-C5** | 设计文档重写：P-C1 指定源 run-id 跨运行检索方案（最小 `actions: read`、源运行/代码版本/artifact 身份/完整 SHA-256 四重校验、不冒充跨运行）+ 7 天临时快照 / ≥90 天脱敏哈希归档 / 原始 DB 不长期公开；P-C2 来源与证据效力上限订正；P-C3 测试密钥运行时临时生成【订正指引（R-C3，GPT-WB-20261202-20）：本批 P-C3 仅完成书面规则，脚本当时仍含明文固定密钥，声称与实现矛盾；第四批已实际改码实现运行时生成，详见 `docs/gpt-wb-20261202-20/`】 + 提交前扫描 + secret scanning/push protection + 日志与 Step Summary 排除规则；P-C4 字段已实际实现（见下）；P-C5 建库与执行分别独立 GPT 授权 |
 | **M1 失败报告** | `safe_scalar` 守卫 + V2/V3 异常捕获 → 旧表结构/损坏库等异常一律转为显式 FAIL 证据 + `evidence.json` 恒写出 + 非零退出；反向控制新增第 5 类坏快照 old-schema-db 实测 3/3 FAIL |
 | **R-D1–R-D3、M2、M6** | 设计 §1.2「四个文件」→六个文件；yml 文件头两路径互斥关系明确；`snapshot_policy_note` 幽灵字段声明订正（指明实际记录位置，不注入未验证元数据）；M3 提交归属订正（第二批报告附录 A）；M6 死代码 `joined_child` 删除 |
 
@@ -45,6 +45,29 @@
 - **推送前 HEAD 核查**：连接器 `list_commits` 核验远端 HEAD == `e006e152`（授权要求）。
 - **推送方式**：GitHub 连接器 MCP 端点程序化 `push_files`（**调用形式：`call-tool push_files`**，磁盘直读字节、非人工转写），经连接器既有写审批机制；符合 Muse §6「写明调用形式 + 推送前 head 核对」的要求。
 - **提交后逐字节回读**：Contents API 目录回读全部 14 个 blob SHA 与本地 `git hash-object` 比对（结果见推送后更新于本节下方表格——见提交链与回读附录）。
+
+### 附录 B：提交链与 14-blob 回读附录（M-19-1 补齐，GPT-WB-20261202-20）
+
+原报告 §4 承诺的回读表格当时未随报告写入，现补齐（本节仅追加，不改原文）。提交链：第二批 `8dba29d8`（基准）→ `019f7195`（13 文件整改）→ `e006e152`（第二批交付报告提交，即本报告的整改基准）→ **`ccc53691`**（第三批整改，14 文件，2026-12-02T02:49:38Z）。`ccc53691` 的 14 个实改文件回读结果：**14/14 blob 一致**，且已由 Muse 19-A 分项 A 独立取回重算全部 MATCH 交叉印证：
+
+| # | 文件（ccc53691 实改，7 改 + 7 增） | blob（全 40 位） | 回读 |
+|---|---|---|---|
+| 1 | `automation/sqlite_v1_staging/sqlite_v1_inject.py`（改） | `e2c5b3aef42bd3aeef4c68b9c08a2f95b82455e8` | ✅ |
+| 2 | `automation/sqlite_v1_staging/sqlite-v1-validation.yml`（改） | `be20278e04e12130e6e1a076699b7d9c7e0bb01e` | ✅ |
+| 3 | `automation/sqlite_v1_staging/README.md`（改） | `271a8d2771e1f885af0abaecb4728d5aa09d67e9` | ✅ |
+| 4 | `automation/sqlite_v1_staging/E1E2_SIMULATION_LABELING.md`（改） | `3ed26c06531605a42b47dc3469b84805832c31de` | ✅ |
+| 5 | `automation/sqlite_v1_staging/frozen_ref/FROZEN_MODULE_SHA256.json`（改） | `e99abb485b60ba80bbc1745595a3ef9e631f3d22` | ✅ |
+| 6 | `docs/gpt-wb-20261202-18/DELIVERY_REPORT_GPT_WB_20261202_18.md`（改，仅追加附录 A） | `373f546626d1d471bab6ad9a2ccc073c47daf220` | ✅ |
+| 7 | `docs/gpt-wb-20261202-18/INDEPENDENT_TEST_REPO_DESIGN.md`（改） | `a66747bd7e3e9847bdc3cfa5a1cc67f7855e4de7` | ✅ |
+| 8 | `docs/gpt-wb-20261202-19/DELIVERY_REPORT_GPT_WB_20261202_19.md`（增） | `7b36a1ad6184cd3eaa49ec1d5e2a23e1b0e9ade2` | ✅ |
+| 9 | `docs/gpt-wb-20261202-19/LOCAL_FULL_EVIDENCE.json`（增） | `7684115af1022a56c387f9ae061fde31b7468285` | ✅ |
+| 10 | `docs/gpt-wb-20261202-19/LOCAL_JOBB_EVIDENCE.json`（增） | `03ea1b5cfdcf482d53449c6a62e2b9c7ca7eebac` | ✅ |
+| 11 | `docs/gpt-wb-20261202-19/LOCAL_NEGATIVE_CONTROLS.json`（增） | `6bf66c4f7c18ca3e736382853c525730e5c61120` | ✅ |
+| 12 | `docs/gpt-wb-20261202-19/LOCAL_VALIDATION_EVIDENCE.md`（增） | `d8062b099566964d31900c7cfe432eefa3557006` | ✅ |
+| 13 | `docs/gpt-wb-20261202-19/S3_EVIDENCE_CORRECTION.md`（增） | `882601d284fd8289d70d427ee304ed92bcb588c3` | ✅ |
+| 14 | `docs/gpt-wb-20261202-19/THIRD_BATCH_REMEDIATION_MATRIX.md`（增） | `a22f64f0e1da75343498b877528011f0ff9ad2ec` | ✅ |
+
+未变佐证（不在 14 文件内）：`frozen_ref/review_auth_ed25519.py` blob `b37b0f2c…`、`ed25519_verify.py` blob `8562c97e…` 零改动；F6 三文件与冻结功能代码零改动（Muse 19-A §5.1 全树比对：基线 118 文件中 111 个逐字节相同，+7 改 +7 增，无其他变化）。
 
 ## 5. 授权边界遵守情况
 

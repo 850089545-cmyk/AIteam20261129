@@ -37,7 +37,7 @@
 |---|---|---|
 | S1 | ✅ | 删除 workflow `.backup` 静默空库覆写步骤；快照由脚本 `VACUUM INTO` 独占产出；新增 S1 门禁（非空+真实表结构+精确 5 行） |
 | S2 | ✅ | V1–V3 全部改为可伪断言（精确行数/SHA/表结构/重放拒/未知收/集合精确匹配）；`--negative-controls` 证明空/损坏/错数据/截断 4 类坏快照必败 |
-| S3 | ✅ | `frozen_ref/` SHA 锁定逐字节副本，直接 `import PersistentStore`；运行期断言真实表 `nonces`/`idem`、`synchronous=FULL`；证据记录 `sha256_locked_match=true` |
+| S3 | ✅【订正指引 R-A4，GPT-WB-20261202-20：本行无条件 ✅ 须按附录 A A.1 降级口径限定——同一性标准为 07-report 已审核原件，原始本地出处未获独立核实】 | `frozen_ref/` SHA 锁定逐字节副本，直接 `import PersistentStore`；运行期断言真实表 `nonces`/`idem`、`synchronous=FULL`；证据记录 `sha256_locked_match=true` |
 | S4 | ✅ | E1（BEGIN→INSERT）/E2（INSERT→COMMIT）子进程显式分叉；enter/armed 双 marker 实测延迟 0.3019s/0.3016s ≥ 0.8×delay |
 | S5 | ✅ | 按冻结方案原编号补齐 E3（COMMIT 后崩溃）/E4（正常重启）/E5（8 进程 nonce）/E6（8 进程 idem）/E8（写失败 fail-closed）+ REBUILD |
 | S6 | ✅ | E7 告警由观测差集生成（`observed_forgotten_count=2`、快照 SHA）；无损失对照组 `alert=null` 证明非预设 |
@@ -62,7 +62,7 @@
 
 | 禁止项 | 遵守 |
 |---|---|
-| 不修改真实冻结功能模块 | ✅ 原文件未动；仅 SHA 锁定逐字节副本入库（`cmp` 校验一致） |
+| 不修改真实冻结功能模块 | ✅ 原文件未动；仅 SHA 锁定逐字节副本入库（`cmp` 校验一致）【订正指引 R-A4：此处「逐字节」指与 07-report 已审核原件逐字节一致，见附录 A A.1】 |
 | 不修改已验收 F6 内容 | ✅ `git diff --name-only` 仅含暂存材料 4 文件 + 新增 9 文件，无 F6/CONFIG/state 文件 |
 | 不修改 main、不合并 PR #7 | ✅ 仅推送 `automation/v24-review-integration` |
 | 不创建独立测试仓库、不启动云端 SQLite | ✅ 仅书面设计；未注册 workflow、未触发任何 run、未创建云资源 |

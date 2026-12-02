@@ -46,7 +46,8 @@
 ## 3. 运行事实与快照哈希（P-C4 实测样例）
 
 - `run`：`run_id=local-20261202T024116Z`（本地运行显式标注）、`run_event=manual-local`、`commit_sha=local-uncommitted`、`python_version=3.13.14`、`sqlite_version=3.53.1`、`platform=win32`、`expected_base_commit=e006e1523f5589a8a393435259b96e9ffc099a93`
-- `snapshot`：`sha256=056ef646335b052350d967f93d0df1a2dfdffc43803e47a9c9d1eeeb5d7ab50d`、20,480 字节、机制 `VACUUM INTO`
+- `snapshot`：`sha256=5c4ced9ad2cf890f9a9561bc6d2bd74eddc5b6c7b9f569b9416f15c00523fecb`、20,480 字节、机制 `VACUUM INTO`
+  - *订正（R-C6，GPT-WB-20261202-20）：本节原写快照 SHA `056ef646…`，与归档证据 `LOCAL_FULL_EVIDENCE.json` 实际记录的 `5c4ced9a…` 不一致。原因：初稿取自第三批开发期间的一次中间运行，而最终归档的 JSON 出自其后另一次完整复跑（两次合成本地运行的快照因时间戳行不同而哈希不同，均为 20,480 字节、5 nonce、全部用例 PASS）。现已订正为归档值，以归档 JSON 为准；中间运行快照未归档、不可复核，作废。*
 - 冻结模块运行期复核：`sha256_locked_match=true`（`61655d32…`）、依赖 `638822e8…` 匹配、表列与 `synchronous=2(FULL)` 断言通过
 
 ## 4. 开发过程中发现并修复的问题（全部复跑确认）

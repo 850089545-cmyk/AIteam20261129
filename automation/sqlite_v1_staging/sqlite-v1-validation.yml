@@ -1,7 +1,8 @@
 # SQLite V1 isolation validation workflow (STAGING ONLY - NOT ACTIVE).
 # Authorization: GPT-WB-20261202-18 (second remediation batch, S1-S8);
-#                GPT-WB-20261202-19 (third batch: R-D2 path clarification).
-# Base: e006e1523f5589a8a393435259b96e9ffc099a93
+#                GPT-WB-20261202-19 (third batch: R-D2 path clarification);
+#                GPT-WB-20261202-20 (fourth batch: R-C3 runtime test key).
+# Base: ccc536914ccaf5209428584abce683bc95550358
 # This file lives OUTSIDE .github/workflows/ and is therefore NOT registered
 # by GitHub.
 #
@@ -35,6 +36,19 @@
 # S3 FIX: both jobs import the SHA-locked REAL frozen module
 # (frozen_ref/review_auth_ed25519.py::PersistentStore). Only E1/E2 are an
 # instrumented mechanism-simulation; E3-E8 and Job B are real-module evidence.
+# The frozen modules are byte-identical to the REVIEWED originals on the
+# 07-report branch (identity standard, GPT-19 path 1); the original local
+# provenance was NOT independently verified (recorded evidence boundary).
+#
+# R-C3 (GPT-WB-20261202-20): the synthetic TEST_SECRET is generated AT RUNTIME
+# per run (secrets.token_hex), exported via GITHUB_ENV, masked with ::add-mask::
+# and NEVER echoed to logs or Step Summary. It is NOT committed anywhere. For
+# the same-run Job A -> Job B handoff the synthetic key travels inside the
+# 7-day TEMP artifact (synthetic-test-key.txt). This is acceptable because the
+# value is a synthetic derivation seed for public test material, NOT a
+# production credential; the artifact is temporary and repository-private.
+# The cross-run retrieval workflow does NOT need the key (Job B verification
+# re-derives nonces from the key carried in the same artifact).
 #
 # Honest labeling: E1/E2 = MECHANISM-SIMULATION (instrumented copy).
 # E3-E8 + Job B = real frozen module. This validates code persistence semantics
@@ -82,7 +96,24 @@ jobs:
           echo "::notice::E3-E8 and Job B call the SHA-locked real frozen module (nonces/idem, synchronous=FULL)."
           echo "::notice::Artifacts are PUBLIC on a public repo and contain ONLY synthetic test data."
 
+      # R-C3: runtime-generated synthetic test key (per-run, never committed).
+      # Generated in runner memory, masked, written to GITHUB_ENV; the value is
+      # also placed into the artifact dir for same-run Job B handoff (synthetic
+      # seed for public test material - NOT a production credential; 7-day temp
+      # artifact). It is never echoed to logs or Step Summary.
+      - name: "R-C3: generate runtime synthetic TEST_SECRET (masked, never logged)"
+        run: |
+          KEY=$(python -c "import secrets; print(secrets.token_hex(24))")
+          echo "::add-mask::$KEY"
+          echo "TEST_SECRET=$KEY" >> "$GITHUB_ENV"
+          printf '%s\n' "$KEY" > build_key_synthetic-test-key.txt
+          mkdir -p build/v1
+          mv build_key_synthetic-test-key.txt build/v1/synthetic-test-key.txt
+          echo "::notice::synthetic TEST_SECRET generated at runtime (masked; value not printed)."
+
       - name: "Run injection suite (E1-E8, synthetic data only)"
+        env:
+          TEST_SECRET: ${{ env.TEST_SECRET }}
         run: |
           python automation/sqlite_v1_staging/sqlite_v1_inject.py \
             --profile "${{ github.event.inputs.profile || 'full' }}" \
@@ -114,9 +145,10 @@ jobs:
           sha256sum build/v1/snapshot.db > build/v1/SHA256SUMS
           cat build/v1/SHA256SUMS
 
-      # Upload whitelist (mandated): ONLY the synthetic DB + SHA256 manifest.
-      # JSON evidence and the Markdown report go to the step summary / logs.
-      - name: "Upload artifact (synthetic DB + SHA256SUMS only, 7-day retention)"
+      # Upload whitelist (mandated): ONLY the synthetic DB + SHA256 manifest +
+      # the synthetic test key (R-C3 same-run Job B handoff; synthetic seed,
+      # 7-day temp artifact, repo-private; NOT in logs or Step Summary).
+      - name: "Upload artifact (synthetic DB + SHA256SUMS + synthetic test key, 7-day retention)"
         uses: actions/upload-artifact@v4
         with:
           name: sqlite-v1-synthetic-artifacts
@@ -124,6 +156,7 @@ jobs:
           path: |
             build/v1/snapshot.db
             build/v1/SHA256SUMS
+            build/v1/synthetic-test-key.txt
           if-no-files-found: error
 
       - name: "Append evidence summary (logs only, not uploaded)"
@@ -151,12 +184,25 @@ jobs:
           name: sqlite-v1-synthetic-artifacts
           path: build/v1
 
+      # R-C3: pick up the runtime-generated synthetic key from the artifact
+      # (same-run handoff), mask it, expose via GITHUB_ENV; never printed.
+      - name: "R-C3: import synthetic TEST_SECRET from artifact (masked, never logged)"
+        run: |
+          test -s build/v1/synthetic-test-key.txt || { echo "::error::synthetic-test-key.txt missing"; exit 1; }
+          KEY=$(cat build/v1/synthetic-test-key.txt)
+          echo "::add-mask::$KEY"
+          echo "TEST_SECRET=$KEY" >> "$GITHUB_ENV"
+          rm build/v1/synthetic-test-key.txt
+          echo "::notice::synthetic TEST_SECRET imported from artifact (masked; value not printed)."
+
       - name: "Verify SHA256 manifest"
         run: |
           cd build/v1
           sha256sum -c SHA256SUMS
 
       - name: "Cross-runner real-module replay + idempotency + observed-set checks"
+        env:
+          TEST_SECRET: ${{ env.TEST_SECRET }}
         run: |
           python automation/sqlite_v1_staging/sqlite_v1_inject.py \
             --verify-against build/v1/snapshot.db \
@@ -166,6 +212,8 @@ jobs:
 
       # S2 reverse validation: the checks above must FAIL on bad snapshots.
       - name: "S2 negative controls: empty/corrupt/wrong-data/truncated snapshots MUST fail"
+        env:
+          TEST_SECRET: ${{ env.TEST_SECRET }}
         run: |
           python automation/sqlite_v1_staging/sqlite_v1_inject.py \
             --negative-controls \

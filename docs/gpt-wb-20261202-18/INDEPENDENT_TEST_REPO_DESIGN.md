@@ -1,10 +1,10 @@
-# 独立测试仓库完整书面设计（S8；GPT-WB-20261202-19 按 P-C1–P-C5 订正）
+# 独立测试仓库完整书面设计（S8；GPT-WB-20261202-19 按 P-C1–P-C5 订正；GPT-WB-20261202-20 按 R-C1/R-C2/R-C3/R-C4 收尾）
 
 - 状态：**书面设计，未创建仓库、未部署、未购买服务**。
-- 基准：`e006e1523f5589a8a393435259b96e9ffc099a93`（PR #7 head，main 未动）。
+- 基准：`ccc536914ccaf5209428584abce683bc95550358`（PR #7 head，main 未动；本版开工前已核验远端 HEAD 仍为该值）。
 - 目的：把 SQLite V1 验证宿主与生产仓库解耦，提供可复核、可追溯、零真实数据泄露的独立运行环境。
-- 前置（P-C5）：**建库与执行是两个独立动作，须分别获得 GPT 明示授权**；Muse 独立复审通过为前提。
-- 修订记录：初版 GPT-WB-20261202-18（blob `4b318900eb11`）；本版按 Muse 18-A 报告 §5.3 P-C1–P-C5 与 §9 R-D1 订正。
+- 前置（P-C5，R-C4 订正）：**S1–S7 相关阻断项全部关闭且经 Muse 复审通过后，方可申请建库及执行授权**；建库与执行是两个独立动作，须分别获得 GPT 明示授权（详见 §7）。
+- 修订记录：初版 GPT-WB-20261202-18（blob `4b318900eb11`）；第二版按 Muse 18-A 报告 §5.3 P-C1–P-C5 与 §9 R-D1 订正；**第三版（GPT-WB-20261202-20）按 Muse 19-A 报告 §8 R-C1/R-C2/R-C3/R-C4 收尾：跨运行检索已给出可执行实现（新独立 workflow 文件）、长期证据落点已定为 evidence/archive 分支、测试密钥运行时生成已实际改码实现、P-C5 前提已明文复述**。
 
 ---
 
@@ -66,27 +66,40 @@
 
 **订正**：初版 §3.2 仅设计了同 run 内 Job A→Job B 的跨 runner 传递，**不构成跨运行验证**（`download-artifact@v4` 无 run-id/token 时只能读当前 run）。且初版"artifact 名带 run 序号"与 workflow 固定名不一致，本版一并纠正：artifact 名固定为 `sqlite-v1-synthetic-artifacts`，**跨运行寻址依靠 run-id（artifact 按 run 隔离），不靠改名**。
 
-**跨运行检索 job（独立于常规 Job B，仅在需要跨运行验证时运行）：**
+**跨运行检索 job（R-C1 可执行实现，GPT-WB-20261202-20）**：已落地为**独立检索 workflow 文件** `automation/sqlite_v1_staging/sqlite-v1-crossrun-retrieval.yml`（暂存，不激活、不注册；Muse 19-A R-C1 提供的「新增独立检索 workflow 文件」路径）。该文件实现：
 
-| 环节 | 设计 |
+| 环节 | 实现（与设计条款一一对应） |
 |---|---|
-| 输入 | `workflow_dispatch` 显式输入 `source_run_id`（明确指定的源运行编号，禁用"最新成功 run"自动推断为唯一依据） |
-| 权限 | 该 job 声明 `permissions: actions: read`（**最小权限**，仅读运行与 artifact 元数据/下载）+ `contents: read`；用内置 `GITHUB_TOKEN`（运行时自动生成、作用域限于本仓库、运行结束即失效，不落盘不入库） |
-| API | `GET /repos/{owner}/{repo}/actions/runs/{source_run_id}/artifacts` 列举源 run 的 artifacts；按官方下载 API 取内容 |
-| 源运行校验 | 下载前断言源 run：`status=completed`、`conclusion=success`、`head_sha` 等于**指定/预期的代码提交 SHA**、`head_branch` 符合预期；任一不符即失败 |
-| artifact 身份校验 | 断言 artifact：`name == sqlite-v1-synthetic-artifacts`、`expired == false`、`size_in_bytes` 与 `archive_download_url` 记录在案 |
-| 内容完整性 | 下载后 `sha256sum -c SHA256SUMS`（**完整 SHA-256 校验**，与源 run 的 Step Summary 中记录的快照 SHA-256 比对一致） |
-| 失败行为 | 任何校验不通过 → 该 job 显式 FAIL + 非零退出，**不回退到当前 run 的跨 job 传递冒充跨运行结果** |
+| 输入 | `workflow_dispatch` 显式输入 `source_run_id`（必填）与 `expected_head_sha`（必填，40 位完整 SHA）；**无「最新成功 run」推断路径**，源运行只能显式指定 |
+| 权限 | 顶层 `permissions: contents: read` + `actions: read`（跨 run 下载 artifact 的最小必需权限；无任何写权限） |
+| Gate 1 源运行校验 | `GET /actions/runs/{source_run_id}`：断言 `status=completed`、`conclusion=success`、`head_sha == expected_head_sha`、artifacts 存在；任一不符即 FAIL |
+| Gate 2 artifact 下载 | `actions/download-artifact@v4` **带 `run-id` + `github-token`**（无 run-id 时该 action 只能读当前 run——那会冒充跨运行，故 run-id 为硬性必填） |
+| Gate 3 身份与 SHA-256 | 断言 snapshot.db 与 SHA256SUMS 非空 → `sha256sum -c` 全部通过 → 若调用方提供 `expected_snapshot_sha256` 则逐字节比对；任何不匹配即 FAIL |
+| Gate 4 恢复验证 | 以真实冻结模块对**取回的快照**跑完整 `--verify-against`（replay/idem/观测集），等价 Job B 三项检查 |
+| 失败行为 | 四道 Gate 任一失败 → 显式 FAIL + 非零退出；**绝不回退为空库或当前 run 的快照**（文件头与各 Gate 注释双重声明） |
+| 触发方式 | 仅 `workflow_dispatch` 手动；与主 workflow 无自动触发链 |
 
 **同 run 的 Job A→Job B 传递保留**：作为常规验证流程（本 run 内跨 runner），但其证据标注为 **同 run 跨 runner**，不与跨运行检索混用、不冒充跨运行验证。
 
-### 3.3 快照保留与长期证据落点（P-C1）
+### 3.3 快照保留与长期证据归档（P-C1；R-C2 落点已定，GPT-WB-20261202-20）
 
 | 层级 | 内容 | 保留 |
 |---|---|---|
-| 临时快照 artifact | `snapshot.db` + `SHA256SUMS`（仅合成数据） | **7 天**（`retention-days: 7`，过期自动删除） |
-| 长期验收证据 | **脱敏报告**（Markdown/Step Summary：用例结论、计数、校验值）+ **完整哈希归档**（快照 SHA-256、SHA256SUMS、evidence.json 全文） | 建议保留至**项目结束后至少 90 天**（落点：验证仓库的长期分支或经 GPT 裁决的归档位置；由 GPT 裁决具体落点与责任人） |
-| 原始 DB | **不长期公开**：7 天后原始 `snapshot.db` 不再可得，也不以任何长期公开渠道重新分发原始数据库文件；复核需求在 7 天窗口内完成，或依赖哈希归档 + 可重现重建（同输入 → 同逻辑，行内容可独立重建，仅时间戳不同） | — |
+| 临时快照 artifact | `snapshot.db` + `SHA256SUMS` + 合成测试密钥（仅合成数据） | **7 天**（`retention-days: 7`，过期自动删除） |
+| 长期验收证据 | **脱敏报告**（Markdown：用例结论、计数、校验值）+ **完整哈希归档**（快照 SHA-256、SHA256SUMS、evidence.json 全文） | **项目结束后至少 90 天**（确定值，R-C2） |
+| 原始 DB | **不长期公开**：7 天后原始 `snapshot.db` 不再可得，也不以任何长期公开渠道重新分发原始数据库文件 | — |
+
+**长期归档落点（R-C2，GPT-WB-20261202-20 裁决）**：
+
+| 项 | 落点 |
+|---|---|
+| 归档宿主 | 未来独立测试仓库 `sqlite-v1-validation`（名称暂定，建库须 P-C5 前提满足后另行授权） |
+| 归档分支 | **`evidence/archive`**（长期分支；与 `main` 分离，仅追加、不覆盖） |
+| 目录结构 | 按验收批次与源 run-id 双层区分：`evidence/archive/<验收批次，如 GPT-MUSE-20261202-19-A>/<source_run_id>/` |
+| 归档必含五要素 | ① 代码版本（commit SHA + 冻结模块 SHA-256）；② 源运行编号（source_run_id）；③ 快照哈希（snapshot SHA-256 + SHA256SUMS）；④ 恢复验证结果（evidence.json 全文）；⑤ 审核结论（Muse 复审文号与结论摘要） |
+| 责任分工 | **WorkBuddy 生成脱敏证据 → Muse 独立审核 → GPT 批准归档**（三步缺一不可；GPT 批准前不写入 evidence/archive） |
+| 重建证据边界 | 重建证据（同输入 → 同逻辑，行内容可独立重建，仅时间戳不同）**可用于长期追溯**，但**不得冒充原始数据库，不得替代实际跨运行恢复验证**（7 天窗口内的真实检索验证不可用重建顶替） |
+| 本轮边界 | 本轮仅落实以上设计与暂存实现，**不创建仓库、不创建 evidence/archive 分支** |
 
 ### 3.4 反例保证（S2）
 
@@ -139,11 +152,11 @@
 5. **泄露应急**：若误上传疑似真实数据，立即删除 artifact（7 天内）、撤销该 run、上报 GPT/Muse，并在证据链留痕；不得自行宣布无影响。
 6. **访问审计**：公开仓库的 clone/download 由 GitHub 审计；本设计不假设私密性，因此以"上传物本身不含敏感数据"为第一道防线。
 
-### 5.3 测试密钥管理（P-C3：运行时临时生成优先）
+### 5.3 测试密钥管理（P-C3；R-C3 已实际改码实现，GPT-WB-20261202-20）
 
-- **首选方式（本设计采用）**：Job A 运行时在 runner 内存中临时生成测试密钥（例如 `python -c "import secrets; print(secrets.token_hex(32))"` 写入 runner 内临时文件/env，**永不提交入库、永不出现在任何文件内容中**），Job 内传递仅经 runner 本地环境；运行结束随 runner 销毁。生产脚本入库时不含任何密钥值（以占位符 + 注入说明代替）。
-  - *订正说明：初版把测试密钥明文硬编码入库，无安全论证（Muse P-C3 指出）；本版改为运行时生成。历史批次入库的明文合成测试密钥（`sqlite-v1-synthetic-test-secret-…`）仅曾用于本地验证，仍属可公开的合成材料，但后续入库版本不再沿用该方式。*
-- **提交前扫描**：每次推送前执行本地敏感信息扫描（关键字：`secret`/`token`/`BEGIN .*PRIVATE KEY`/`AKIA` 等 + 实际密钥值），并记录扫描结果于提交说明；Muse 复审时复核。
+- **运行时临时生成（已实现，非仅设计）**：`sqlite_v1_inject.py` 改为从环境变量读取测试密钥（`os.environ["TEST_SECRET"]`，**无硬编码回退值，缺失即报错退出**）；主 workflow Job A 新增运行时生成步骤（`python -c "import secrets; print(secrets.token_hex(24))"`），经 `::add-mask::` 掩蔽后写入 `GITHUB_ENV`，**永不提交入库、永不回显到日志或 Step Summary**。同 run 的 Job A→Job B 传递经 7 天临时 artifact 内的合成密钥文件（合成派生种子、非生产凭据、仓库私有），检索 workflow 从取回的 artifact 读取并同样掩蔽。
+  - *订正说明：第三批版本设计文字声称「本设计采用运行时生成」，但脚本仍含明文固定密钥（Muse 19-A R-C3 指出声称与实现矛盾）；本版已实际改码实现，历史明文合成密钥仅曾用于本地验证（可公开的合成材料），现仓库内已无任何硬编码密钥值。*
+- **提交前扫描**：每次推送前执行本地敏感信息扫描（关键字：`secret`/`token`/`BEGIN .*PRIVATE KEY`/`AKIA` 等 + 实际密钥值），并记录扫描结果于提交说明；本轮扫描结果已留痕于 GPT-WB-20261202-20 提交说明（R-C7）。
 - **平台防护**：建库后立即启用 GitHub **secret scanning** 与 **push protection**（公开仓库默认可用）；push protection 阻断含疑似密钥的推送，为第二道防线。
 - **日志与 Step Summary 排除规则**：任何密钥派生材料（密钥值本身、密钥派生中间值）与**完整 DB 转储**禁止进入日志与 Step Summary；`evidence.json` 打印前检查——只允许含合成 nonce（其派生输入为运行时密钥，日志不打印该密钥）、计数、SHA-256、布尔值与时间戳；workflow 中以固定白名单字段拼接 Step Summary，不整段 cat 含运行时密钥相关上下文的原始 JSON（脚本已确保 evidence.json 本身不含密钥值）。
 - **真实凭据**：任何真实凭据**禁止**进入本仓库（代码、artifact、日志、Step Summary 均不得）。
@@ -184,7 +197,8 @@
 - ❌ 不启动 D4、不接 Gmail、不购买服务
 - ✅ 仅提交本设计文档，等待 Muse 独立审核与 GPT 裁决
 
-**P-C5（订正后明确）**：
-1. **建库**（创建 `sqlite-v1-validation` 仓库并推送初始内容）须获得 GPT **单独、明示**的授权；
-2. **执行**（注册并触发任何 workflow run）须获得 GPT **另一次单独、明示**的授权——建库授权不隐含执行授权；
-3. 两者均以 Muse 对 P-C1–P-C5 补齐内容的独立复审通过为前提。
+**P-C5（R-C4 订正后明确，GPT-WB-20261202-20）**：
+1. **前提（明文复述，R-C4）**：**S1–S7 相关阻断项全部关闭且经 Muse 复审通过后，方可申请建库及执行授权**（S1/S2/S4/S6/S7 与 S3 技术验收已由 GPT-19 裁决关闭；S5 部分满足项与 E8 阻断项的闭合以 Muse 对应批次验收为准；E8 的 R-B0 已于第四批完成并附重跑证据）；
+2. **建库**（创建 `sqlite-v1-validation` 仓库并推送初始内容）须获得 GPT **单独、明示**的授权；
+3. **执行**（注册并触发任何 workflow run）须获得 GPT **另一次单独、明示**的授权——建库授权不隐含执行授权；
+4. 以上均以 Muse 对 P-C1–P-C5 补齐内容的独立复审通过为前提；建库后还须核实 secret scanning 与 push protection 的实际启用状态（R-C7 建库后核查项）。

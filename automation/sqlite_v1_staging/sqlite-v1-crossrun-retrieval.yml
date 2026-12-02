@@ -1,0 +1,174 @@
+# SQLite V1 CROSS-RUN RETRIEVAL workflow (STAGING ONLY - NOT ACTIVE, NOT REGISTERED).
+# Authorization: GPT-WB-20261202-20 (fourth batch, R-C1; Muse report dc5933a0 item R-C1).
+# Base: ccc536914ccaf5209428584abce683bc95550358
+#
+# PURPOSE
+#   Executable implementation of P-C1 cross-RUN retrieval (Muse 18-A/19-A):
+#   verify a snapshot produced by a PREVIOUS, explicitly specified run - NOT
+#   the current run, NOT "the latest successful run" (that inference is
+#   FORBIDDEN here by design), and NEVER an empty DB.
+#
+# RELATION TO THE MAIN WORKFLOW (sqlite-v1-validation.yml)
+#   - Main workflow (Job A) produces the artifact `sqlite-v1-synthetic-artifacts`
+#     (snapshot.db + SHA256SUMS + synthetic-test-key.txt, 7-day retention).
+#   - THIS workflow is dispatched MANUALLY with an explicit source_run_id and
+#     re-verifies that historical artifact on a fresh runner (true cross-run).
+#   - The two files are STAGING-ONLY and live OUTSIDE .github/workflows/, so
+#     GitHub does NOT register or trigger either one. Activation requires a
+#     GPT adjudication on one of the two mutually exclusive paths (R-D2, see
+#     main workflow header); this file follows the same R-D2 rule and the
+#     same P-C5 precondition (S1-S7 closed + Muse re-review + separate GPT
+#     authorizations for repo creation and execution).
+#
+# MINIMAL PERMISSIONS (P-C3): contents: read for code checkout; actions: read
+# ONLY because actions/download-artifact@v4 NEEDS it to address artifacts of a
+# DIFFERENT run. No write permissions of any kind; no secrets.* used.
+#
+# FAILURE POLICY (P-C1, hard requirement): EVERY validation below is a hard
+# gate. Any failure STOPS the job with a nonzero exit. There is NO fallback:
+# never an empty DB, never the current run's artifact, never a "latest run"
+# inference. A failed cross-run check is a FAILED verification, not a retry.
+#
+# Honest labeling: this workflow VALIDATES (read-only) artifacts produced by
+# the main validation workflow. It does not execute injection (no E1-E8).
+
+name: sqlite-v1-crossrun-retrieval (isolated, manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Run ID of the PREVIOUS validation run whose artifact is to be re-verified (explicit; no auto-inference)"
+        required: true
+        type: string
+      expected_head_sha:
+        description: "Full 40-hex commit SHA the source run MUST have been built from"
+        required: true
+        type: string
+      expected_snapshot_sha256:
+        description: "Optional: expected SHA-256 of snapshot.db (64 hex). If empty, the SHA256SUMS manifest inside the artifact is still enforced"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  EXPECTED_NONCE_COUNT: "5"
+  ARTIFACT_NAME: sqlite-v1-synthetic-artifacts
+
+jobs:
+  crossrun-retrieve-and-verify:
+    name: "Cross-run: explicit source run -> four-fold validation -> restore/replay verification"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # ---- Gate 1: source run metadata -----------------------------------
+      # The source run must exist, belong to THIS repository, be COMPLETED
+      # and SUCCESSFUL, and its head SHA must equal the caller-declared
+      # expected_head_sha. No inference, no nearest-match.
+      - name: "Gate 1: validate source run (exists / completed / success / head SHA)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id }}
+          EXPECTED_HEAD_SHA: ${{ github.event.inputs.expected_head_sha }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          META="$(mktemp)"
+          http=$(curl -sS -o "$META" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/actions/runs/${SOURCE_RUN_ID}") || {
+            echo "::error::failed to query source run ${SOURCE_RUN_ID}"; exit 1; }
+          [ "$http" = "200" ] || { echo "::error::source run ${SOURCE_RUN_ID} not found (HTTP ${http})"; exit 1; }
+          python - "$META" <<'PY'
+          import json, os, sys
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
+          expected_sha = os.environ["EXPECTED_HEAD_SHA"].strip().lower()
+          checks = [
+              ("status == completed",   meta.get("status") == "completed"),
+              ("conclusion == success", meta.get("conclusion") == "success"),
+              ("head_sha match",        (meta.get("head_sha") or "").lower() == expected_sha),
+              ("artifact files count",  meta.get("artifacts_count", 0) >= 1),
+          ]
+          failed = [name for name, ok in checks if not ok]
+          for name, ok in checks:
+              print(f"  {'OK ' if ok else 'FAIL'} {name}: "
+                    f"status={meta.get('status')} conclusion={meta.get('conclusion')} "
+                    f"head_sha={meta.get('head_sha')} artifacts={meta.get('artifacts_count')}")
+          if failed:
+              print(f"::error::source run validation failed: {failed}")
+              sys.exit(1)
+          print("Gate 1 OK: source run completed/success, head SHA matches, artifact present.")
+          PY
+
+      # ---- Gate 2: download the EXPLICIT source run's artifact -----------
+      # download-artifact@v4 with run-id + github-token addresses the given
+      # run's artifact; WITHOUT run-id it can only read the CURRENT run, which
+      # would silently defeat the cross-run purpose - hence run-id is mandatory.
+      - name: "Gate 2: download artifact of source run (run-id addressing, no current-run fallback)"
+        uses: actions/download-artifact@v4
+        with:
+          name: sqlite-v1-synthetic-artifacts
+          run-id: ${{ github.event.inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: retrieved
+
+      # ---- Gate 3: artifact identity + SHA-256 ---------------------------
+      # Non-empty, manifest-consistent, and (when declared) equal to the
+      # caller's expected_snapshot_sha256. Any mismatch = hard failure.
+      - name: "Gate 3: artifact identity and SHA-256 verification"
+        env:
+          EXPECTED_SNAPSHOT_SHA256: ${{ github.event.inputs.expected_snapshot_sha256 }}
+        run: |
+          set -euo pipefail
+          test -s retrieved/snapshot.db || { echo "::error::retrieved snapshot.db missing or empty - STOPPING (no fallback)"; exit 1; }
+          test -s retrieved/SHA256SUMS || { echo "::error::retrieved SHA256SUMS missing - STOPPING"; exit 1; }
+          (cd retrieved && sha256sum -c SHA256SUMS)
+          ACTUAL=$(sha256sum retrieved/snapshot.db | cut -d' ' -f1)
+          echo "retrieved snapshot sha256=$ACTUAL"
+          if [ -n "${EXPECTED_SNAPSHOT_SHA256// /}" ]; then
+            EXPECTED=$(echo "$EXPECTED_SNAPSHOT_SHA256" | tr '[:upper:]' '[:lower:]')
+            [ "$ACTUAL" = "$EXPECTED" ] || { echo "::error::snapshot SHA-256 mismatch: expected $EXPECTED, got $ACTUAL - STOPPING"; exit 1; }
+            echo "Gate 3 OK: manifest + declared SHA-256 both verified."
+          else
+            echo "Gate 3 OK: manifest verified (no declared SHA-256 supplied)."
+          fi
+
+      # ---- Gate 4: real-module restore/replay verification ---------------
+      # Same REAL frozen-module checks as Job B, against the RETRIEVED
+      # snapshot, using the runtime synthetic key carried inside the same
+      # artifact (masked; never printed). The injector FAILS FAST if
+      # TEST_SECRET is absent - there is no hardcoded fallback there either.
+      - name: "Gate 4: import synthetic TEST_SECRET from retrieved artifact (masked)"
+        run: |
+          test -s retrieved/synthetic-test-key.txt || { echo "::error::synthetic-test-key.txt missing - STOPPING"; exit 1; }
+          KEY=$(cat retrieved/synthetic-test-key.txt)
+          echo "::add-mask::$KEY"
+          echo "TEST_SECRET=$KEY" >> "$GITHUB_ENV"
+          rm retrieved/synthetic-test-key.txt
+
+      - name: "Gate 4: real-module restore + replay + idempotency + observed-set verification"
+        env:
+          TEST_SECRET: ${{ env.TEST_SECRET }}
+        run: |
+          python automation/sqlite_v1_staging/sqlite_v1_inject.py \
+            --verify-against retrieved/snapshot.db \
+            --expected-nonce-count "$EXPECTED_NONCE_COUNT" \
+            --out-dir retrieved/verify \
+            --fail-nonzero
+
+      - name: "Summary (logs only; retrieved DB is NOT re-uploaded, NOT published)"
+        if: always()
+        run: |
+          echo "::notice::cross-run retrieval verification finished. The retrieved snapshot stays in the 7-day source artifact; nothing is re-uploaded or published."
+          cat retrieved/verify/evidence.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
