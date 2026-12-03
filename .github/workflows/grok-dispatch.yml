@@ -1,7 +1,8 @@
 name: grok-dispatch
 
 # W1-A dry-run build (GPT-20261203-24-WB-03), remediated per
-# GPT-20261203-24-WB-05 (F1-F6) and GPT-20261203-24-WB-11 (queue + safe logs).
+# GPT-20261203-24-WB-05 (F1-F6), GPT-20261203-24-WB-11 (queue + safe logs)
+# and GPT-20261203-24-WB-13 (WB-12 FAIL restoration + local E2E regression).
 #
 # Hard guarantees in this version:
 #   1. DRY_RUN is hard-coded 'true'. The send step is gated on
@@ -18,18 +19,23 @@ name: grok-dispatch
 #      github.run_attempt > 1 is rejected by the replay guard (no manual
 #      re-run may produce a duplicate dispatch).
 #   3. No third-party actions (no actions/checkout either). The triggering
-#      commit range is fetched with plain git.
+#      commit range is fetched with plain git and the HEAD tree is checked
+#      out, so the validator reads payloads and ledger from the real work
+#      tree. GIT_REMOTE_URL is a plain env seam for local E2E tests; in
+#      GitHub Actions it is derived from github.repository.
 #   4. Payload content is treated as untrusted data only: validated as data,
 #      NEVER executed, eval'd, or passed to a shell interpreter.
-#   5. (WB-11 logging) Only PREDEFINED status labels, reason codes and
+#   5. (WB-13) The outbox file name MUST equal '<msg_id>.json'. A mismatch
+#      fails closed with E_MSG_ID_FILENAME_MISMATCH (safe log only).
+#   6. (WB-11 logging) Only PREDEFINED status labels, reason codes and
 #      counts are emitted. No raw payload values, no file paths, no raw
 #      credentials, no unvalidated user input in logs or job summary.
 #      msg_id is represented only by a truncated SHA-256 digest.
-#   6. Single attempt, no retries anywhere. If the outcome of a send is
+#   7. Single attempt, no retries anywhere. If the outcome of a send is
 #      UNCERTAIN (timeout/network failure), the run stops permanently for
 #      that msg_id - no retry, no auto attempt increment (F3).
-#   7. R-CAS-01 remains a formal launch blocker (see dispatch/README.md).
-#   8. Secrets are referenced by name only; values are never in this file.
+#   8. R-CAS-01 remains a formal launch blocker (see dispatch/README.md).
+#   9. Secrets are referenced by name only; values are never in this file.
 
 on:
   push:
@@ -72,17 +78,27 @@ jobs:
         env:
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
+          GIT_REMOTE_URL: https://github.com/${{ github.repository }}.git
         run: |
           set -eu
           ZERO=0000000000000000000000000000000000000000
           git init -q .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git remote add origin "${GIT_REMOTE_URL}"
           git fetch -q --depth=1 origin "${HEAD_SHA}"
+          if [ "${BEFORE_SHA}" != "${ZERO}" ]; then
+            git fetch -q --depth=1 origin "${BEFORE_SHA}"
+          fi
+          # WB-13: materialize the fetched HEAD tree. Payloads and the
+          # optional ledger must be read from the real worktree, not from
+          # a git object database with no checked-out files.
+          git checkout -q --detach "${HEAD_SHA}"
           if [ "${BEFORE_SHA}" = "${ZERO}" ]; then
             # Branch creation: no meaningful before-range, take tree listing.
-            git ls-tree -r --name-only "${HEAD_SHA}" -- 'dispatch/outbox/*.json' > "${RUNNER_TEMP}/selected.txt"
+            # WB-13: ls-tree does not expand this wildcard pathspec the way
+            # git diff does; list the directory and filter direct .json files.
+            git ls-tree -r --name-only "${HEAD_SHA}" -- dispatch/outbox \
+              | sed -n '/^dispatch\/outbox\/[^/][^/]*\.json$/p' > "${RUNNER_TEMP}/selected.txt"
           else
-            git fetch -q --depth=1 origin "${BEFORE_SHA}"
             # ACM: added/copied/modified in THIS push range; retries are new
             # files with attempt+1 and the same msg_id, so they are included.
             git diff --name-only --diff-filter=ACM "${BEFORE_SHA}" "${HEAD_SHA}" -- 'dispatch/outbox/*.json' > "${RUNNER_TEMP}/selected.txt"
@@ -155,6 +171,10 @@ jobs:
                       reason_codes.add("E_KEY_SET"); continue
                   if not RE_MSG_ID.match(doc["msg_id"]):
                       reason_codes.add("E_MSG_ID_FORMAT"); continue
+                  # WB-13: restore file-name/msg_id identity. Only the
+                  # predefined reason code is logged; no raw file name.
+                  if os.path.basename(path) != doc["msg_id"] + ".json":
+                      reason_codes.add("E_MSG_ID_FILENAME_MISMATCH"); continue
                   digest = hashlib.sha256(doc["msg_id"].encode("utf-8")).hexdigest()[:16]
                   if not isinstance(doc["task_id"], str) or not RE_TASK_ID.match(doc["task_id"]):
                       reason_codes.add("E_TASK_ID_FORMAT")
@@ -215,7 +235,7 @@ jobs:
         if: ${{ env.DRY_RUN == 'true' && github.run_attempt == 1 }}
         run: |
           echo "DRY_RUN_STATUS=NO_EXTERNAL_EGRESS"
-          echo "Only GitHub-side read-only git fetch occurred."
+          echo "Only GitHub-side read-only git fetch and checkout occurred."
           echo "Outbox files remain in place for later authorized runs."
 
       - name: Send to Grok webhook (DISABLED in W1-A dry-run)
