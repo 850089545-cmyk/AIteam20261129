@@ -1,18 +1,26 @@
 name: grok-dispatch
 
-# W1-A dry-run build (GPT-20261203-24-WB-03)
+# W1-A dry-run build (GPT-20261203-24-WB-03), remediated per
+# GPT-20261203-24-WB-05 (Muse CONDITIONAL PASS items F1-F6).
 #
-# Hard guarantees in this initial version:
+# Hard guarantees in this version:
 #   1. DRY_RUN is hard-coded 'true'. The send step is gated on
 #      env.DRY_RUN == 'false' and can only be enabled by an auditable
-#      commit change under a future GPT authorization. No HTTPS request
-#      to the Grok webhook can occur in this state.
+#      commit change under a future GPT authorization. No request to the
+#      Grok webhook can occur in this state. (F5) The ONLY network
+#      activity in dry-run is the GitHub-side read-only git fetch to
+#      github.com in step 1 - it carries no Grok credentials and is a
+#      GitHub platform read, distinct from any external webhook request.
 #   2. No third-party actions (no actions/checkout either). The triggering
 #      commit is fetched with plain git.
 #   3. Payload content is treated as untrusted data only: it is validated
 #      and echoed as whitelisted fields. It is NEVER executed, eval'd,
 #      or passed to a shell interpreter.
-#   4. Single attempt, no retries anywhere (requirement 8).
+#   4. Single attempt, no retries anywhere (requirement 8). If the outcome
+#      of a send attempt is UNCERTAIN (network error / timeout), the run
+#      stops permanently for that msg_id - no retry, no auto-increment
+#      (F3). Resolution requires a receiver-side msg_id registry query
+#      plus an explicit GPT decision.
 #   5. R-CAS-01 remains a formal launch blocker (see dispatch/README.md).
 #   6. Secrets referenced (GROK_WEBHOOK_URL / GROK_WEBHOOK_TOKEN) are
 #      configured by the user in GitHub UI only; this repository file
@@ -29,7 +37,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: grok-dispatch-${{ github.sha }}
+  # (F3) Fixed group: serializes runs ACROSS commits on this branch. Two
+  # pushes can never run in parallel; a later run queues behind any
+  # earlier one. cancel-in-progress:false so queued runs are never dropped.
+  group: grok-dispatch
   cancel-in-progress: false
 
 env:
@@ -63,6 +74,14 @@ jobs:
           TOP_KEYS = {"msg_id", "task_id", "authority", "created_at",
                       "attempt", "target", "action", "payload"}
           PAYLOAD_KEYS = {"title", "summary", "ref_branch", "ref_commit", "notes"}
+          # (F2) Trusted authority source: a self-declared 'authority' value is
+          # NOT accepted as valid authorization. Entries are pinned in this
+          # file; adding one requires an auditable commit under its own GPT
+          # authorization. Cryptographic verification (HMAC/Ed25519) is
+          # deferred to W3 and is REQUIRED before real sending can be enabled.
+          TRUSTED_AUTHORITIES = {
+              "GPT-20261203-24-WB-05",
+          }
           RE_MSG_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$")
           RE_TASK_ID = re.compile(r"^GPT-\d{8}-[A-Z0-9]+(-[A-Z0-9]+)*-\d{2,4}$")
           RE_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -97,6 +116,8 @@ jobs:
                       failures.append((path, "task_id format invalid"))
                   if not isinstance(doc["authority"], str) or not (1 <= len(doc["authority"]) <= 64):
                       failures.append((path, "authority must be a string of 1-64 chars"))
+                  elif doc["authority"] not in TRUSTED_AUTHORITIES:
+                      failures.append((path, "authority not in pinned trusted set (self-declaration is not valid authorization)"))
                   if not isinstance(doc["created_at"], str) or not RE_TS.match(doc["created_at"]):
                       failures.append((path, "created_at must be ISO-8601 UTC (YYYY-MM-DDTHH:MM:SSZ)"))
                   a = doc["attempt"]
@@ -112,11 +133,19 @@ jobs:
                   else:
                       if not set(p.keys()) <= PAYLOAD_KEYS:
                           failures.append((path, "payload keys outside whitelist: %s" % sorted(set(p.keys()) - PAYLOAD_KEYS)))
+                      # (F1) ref_branch / ref_commit are REQUIRED payload fields.
+                      if "ref_branch" not in p or "ref_commit" not in p:
+                          failures.append((path, "payload must include ref_branch and ref_commit"))
                       for k, v in p.items():
                           if not isinstance(v, str):
                               failures.append((path, "payload[%s] must be a string" % k))
                           elif len(v) > 2000:
                               failures.append((path, "payload[%s] exceeds 2000 chars" % k))
+                      rb, rcm = p.get("ref_branch"), p.get("ref_commit")
+                      if rb is not None and (not isinstance(rb, str) or not RE_BRANCH.match(rb) or ".." in rb):
+                          failures.append((path, "payload[ref_branch] format invalid"))
+                      if rcm is not None and (not isinstance(rcm, str) or not RE_COMMIT.match(rcm)):
+                          failures.append((path, "payload[ref_commit] must be a 40-char lowercase SHA-1"))
               except Exception as e:
                   failures.append((path, "unreadable/invalid JSON: %s" % type(e).__name__))
 
@@ -133,11 +162,13 @@ jobs:
                   doc["msg_id"], doc["task_id"], doc["attempt"], doc["created_at"]))
           PYEOF
 
-      - name: Dry-run summary (no send, no network egress)
+      - name: Dry-run summary (no external egress)
         if: ${{ env.DRY_RUN == 'true' }}
         run: |
-          echo "DRY_RUN=true: dispatch send step is DISABLED."
-          echo "No HTTPS request to the Grok webhook was made."
+          echo "DRY_RUN=true: the Grok webhook send step is DISABLED."
+          echo "No external network egress occurred in this run. The only network"
+          echo "activity was the GitHub-side read-only git fetch to github.com"
+          echo "(step 1) - a platform read, not an external webhook request."
           echo "Payloads validated OK. Outbox files remain in place for later authorized runs."
 
       - name: Send to Grok webhook (DISABLED in W1-A dry-run)
@@ -150,25 +181,43 @@ jobs:
         run: |
           set -eu
           # Single attempt per payload. No retries (requirement 8).
+          # (F3) Three-way outcome handling:
+          #   DEFINITIVE SENT   : curl exit 0 and HTTP 2xx
+          #   DEFINITIVE FAILED : curl exit 0 and non-2xx -> stop, no retry
+          #   RESULT UNKNOWN    : curl itself failed (timeout 28, network
+          #                       error, DNS failure) -> STOP permanently for
+          #                       this msg_id. No retry, no attempt increment.
+          #                       Resolution ONLY via receiver-side msg_id
+          #                       registry query + explicit GPT decision.
           # NOTE: a 'sent' record is best-effort and MUST NOT be treated as an
           # absolute dedup guarantee: a request may succeed while the record
-          # write fails. Receiver-side msg_id dedup (Grok endpoint) is the
-          # authoritative duplicate rejection layer. See dispatch/README.md.
-          # R-CAS-01 remains a formal launch blocker.
+          # write fails. Receiver-side (Grok) msg_id dedup is the intended
+          # authoritative duplicate rejection layer, but it is a DESIGN
+          # REQUIREMENT ONLY and has NOT been verified by testing yet;
+          # real sending must not be enabled before it is verified.
+          # See dispatch/README.md. R-CAS-01 remains a formal launch blocker.
+          rc=0
           for f in dispatch/outbox/*.json; do
+            code=""
             code=$(curl -sS --max-time 30 --retry 0 -o /dev/null -w '%{http_code}' \
               -X POST \
               -H "Authorization: Bearer ${GROK_WEBHOOK_TOKEN}" \
               -H "Content-Type: application/json" \
               --data-binary "@${f}" \
-              "${GROK_WEBHOOK_URL}")
+              "${GROK_WEBHOOK_URL}") || rc=$?
+            if [ "${rc}" -ne 0 ] || [ -z "${code}" ]; then
+              echo "RESULT UNKNOWN: ${f} (curl exit ${rc}); STOPPING, no retry."
+              echo "Resolve via receiver-side msg_id registry query + explicit GPT decision."
+              exit 1
+            fi
             case "${code}" in
-              2*) echo "SENT: ${f} -> HTTP ${code}" ;;
-              *)  echo "SEND FAILED: ${f} -> HTTP ${code}; stopping, no retry" ;;
+              2*) echo "DEFINITIVE SENT: ${f} -> HTTP ${code}" ;;
+              *)  echo "DEFINITIVE FAILED: ${f} -> HTTP ${code}; stopping, no retry" ;;
             esac
             if [ "${code:0:1}" != "2" ]; then
               exit 1
             fi
+            rc=0
           done
         env:
           GROK_WEBHOOK_URL: ${{ secrets.GROK_WEBHOOK_URL }}
