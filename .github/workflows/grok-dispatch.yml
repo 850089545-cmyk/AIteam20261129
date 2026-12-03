@@ -1,0 +1,175 @@
+name: grok-dispatch
+
+# W1-A dry-run build (GPT-20261203-24-WB-03)
+#
+# Hard guarantees in this initial version:
+#   1. DRY_RUN is hard-coded 'true'. The send step is gated on
+#      env.DRY_RUN == 'false' and can only be enabled by an auditable
+#      commit change under a future GPT authorization. No HTTPS request
+#      to the Grok webhook can occur in this state.
+#   2. No third-party actions (no actions/checkout either). The triggering
+#      commit is fetched with plain git.
+#   3. Payload content is treated as untrusted data only: it is validated
+#      and echoed as whitelisted fields. It is NEVER executed, eval'd,
+#      or passed to a shell interpreter.
+#   4. Single attempt, no retries anywhere (requirement 8).
+#   5. R-CAS-01 remains a formal launch blocker (see dispatch/README.md).
+#   6. Secrets referenced (GROK_WEBHOOK_URL / GROK_WEBHOOK_TOKEN) are
+#      configured by the user in GitHub UI only; this repository file
+#      never contains their values.
+
+on:
+  push:
+    branches:
+      - dispatch/trigger
+    paths:
+      - 'dispatch/outbox/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grok-dispatch-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  DRY_RUN: 'true'
+
+jobs:
+  validate-and-dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch triggering commit (plain git, no third-party action)
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q --detach "${GITHUB_SHA}"
+
+      - name: Locate outbox payload files
+        run: |
+          set -eu
+          ls -1 dispatch/outbox/*.json >/dev/null
+          echo "payload files:"
+          ls -1 dispatch/outbox/*.json
+
+      - name: Strict payload validation (schema v1, no code execution)
+        run: |
+          python3 - <<'PYEOF'
+          import glob, json, os, re, sys
+
+          TOP_KEYS = {"msg_id", "task_id", "authority", "created_at",
+                      "attempt", "target", "action", "payload"}
+          PAYLOAD_KEYS = {"title", "summary", "ref_branch", "ref_commit", "notes"}
+          RE_MSG_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$")
+          RE_TASK_ID = re.compile(r"^GPT-\d{8}-[A-Z0-9]+(-[A-Z0-9]+)*-\d{2,4}$")
+          RE_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+          RE_BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,120}$")
+          RE_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+          MAX_BYTES = 65536
+
+          failures = []
+          files = sorted(glob.glob("dispatch/outbox/*.json"))
+          for path in files:
+              fname = os.path.basename(path)[:-5]  # strip .json
+              try:
+                  raw = open(path, "rb").read()
+                  if len(raw) > MAX_BYTES:
+                      failures.append((path, "size exceeds 65536 bytes"))
+                      continue
+                  doc = json.loads(raw.decode("utf-8"))
+                  if not isinstance(doc, dict):
+                      failures.append((path, "top-level must be an object"))
+                      continue
+                  if set(doc.keys()) != TOP_KEYS:
+                      extra = sorted(set(doc.keys()) - TOP_KEYS)
+                      missing = sorted(TOP_KEYS - set(doc.keys()))
+                      failures.append((path, "key set mismatch; extra=%s missing=%s" % (extra, missing)))
+                      continue
+                  if fname != doc["msg_id"]:
+                      failures.append((path, "filename stem must equal msg_id"))
+                      continue
+                  if not RE_MSG_ID.match(doc["msg_id"]):
+                      failures.append((path, "msg_id format invalid"))
+                  if not isinstance(doc["task_id"], str) or not RE_TASK_ID.match(doc["task_id"]):
+                      failures.append((path, "task_id format invalid"))
+                  if not isinstance(doc["authority"], str) or not (1 <= len(doc["authority"]) <= 64):
+                      failures.append((path, "authority must be a string of 1-64 chars"))
+                  if not isinstance(doc["created_at"], str) or not RE_TS.match(doc["created_at"]):
+                      failures.append((path, "created_at must be ISO-8601 UTC (YYYY-MM-DDTHH:MM:SSZ)"))
+                  a = doc["attempt"]
+                  if not isinstance(a, int) or isinstance(a, bool) or not (1 <= a <= 99):
+                      failures.append((path, "attempt must be an integer 1-99"))
+                  if doc["target"] != "grok":
+                      failures.append((path, "target must be the fixed literal 'grok'"))
+                  if doc["action"] != "task_dispatch":
+                      failures.append((path, "action must be the fixed literal 'task_dispatch'"))
+                  p = doc["payload"]
+                  if not isinstance(p, dict):
+                      failures.append((path, "payload must be an object"))
+                  else:
+                      if not set(p.keys()) <= PAYLOAD_KEYS:
+                          failures.append((path, "payload keys outside whitelist: %s" % sorted(set(p.keys()) - PAYLOAD_KEYS)))
+                      for k, v in p.items():
+                          if not isinstance(v, str):
+                              failures.append((path, "payload[%s] must be a string" % k))
+                          elif len(v) > 2000:
+                              failures.append((path, "payload[%s] exceeds 2000 chars" % k))
+              except Exception as e:
+                  failures.append((path, "unreadable/invalid JSON: %s" % type(e).__name__))
+
+          if failures:
+              # Whitelisted output: file path + field-level reason only.
+              # No payload values are printed (log discipline).
+              for path, reason in failures:
+                  print("INVALID: %s -> %s" % (path, reason))
+              sys.exit(1)
+          print("VALID: %d payload file(s) passed schema v1" % len(files))
+          for path in files:
+              doc = json.load(open(path, "r", encoding="utf-8"))
+              print("  msg_id=%s task_id=%s attempt=%s created_at=%s" % (
+                  doc["msg_id"], doc["task_id"], doc["attempt"], doc["created_at"]))
+          PYEOF
+
+      - name: Dry-run summary (no send, no network egress)
+        if: ${{ env.DRY_RUN == 'true' }}
+        run: |
+          echo "DRY_RUN=true: dispatch send step is DISABLED."
+          echo "No HTTPS request to the Grok webhook was made."
+          echo "Payloads validated OK. Outbox files remain in place for later authorized runs."
+
+      - name: Send to Grok webhook (DISABLED in W1-A dry-run)
+        if: ${{ env.DRY_RUN == 'false' }}
+        # Enabling this step requires: (a) an explicit new GPT authorization,
+        # (b) an auditable commit setting DRY_RUN to 'false',
+        # (c) user-configured secrets GROK_WEBHOOK_URL / GROK_WEBHOOK_TOKEN.
+        # Auth method: Authorization: Bearer (Grok-verified). HMAC is NOT
+        # implemented (compatibility unverified, per 24-WB-03 item 4).
+        run: |
+          set -eu
+          # Single attempt per payload. No retries (requirement 8).
+          # NOTE: a 'sent' record is best-effort and MUST NOT be treated as an
+          # absolute dedup guarantee: a request may succeed while the record
+          # write fails. Receiver-side msg_id dedup (Grok endpoint) is the
+          # authoritative duplicate rejection layer. See dispatch/README.md.
+          # R-CAS-01 remains a formal launch blocker.
+          for f in dispatch/outbox/*.json; do
+            code=$(curl -sS --max-time 30 --retry 0 -o /dev/null -w '%{http_code}' \
+              -X POST \
+              -H "Authorization: Bearer ${GROK_WEBHOOK_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data-binary "@${f}" \
+              "${GROK_WEBHOOK_URL}")
+            case "${code}" in
+              2*) echo "SENT: ${f} -> HTTP ${code}" ;;
+              *)  echo "SEND FAILED: ${f} -> HTTP ${code}; stopping, no retry" ;;
+            esac
+            if [ "${code:0:1}" != "2" ]; then
+              exit 1
+            fi
+          done
+        env:
+          GROK_WEBHOOK_URL: ${{ secrets.GROK_WEBHOOK_URL }}
+          GROK_WEBHOOK_TOKEN: ${{ secrets.GROK_WEBHOOK_TOKEN }}
