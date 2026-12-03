@@ -1,0 +1,48 @@
+{
+  "purpose": "S2 reverse validation: empty/corrupt/wrong/truncated snapshots MUST fail Job B",
+  "authorization": "GPT-WB-20261202-18",
+  "base_commit": "8dba29d882b807ecf7af265c5243c21ed404c326",
+  "generated_at": "2026-12-02T01:53:04Z",
+  "cases": [
+    {
+      "case": "empty-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "corrupt-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "wrong-data-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "truncated-db",
+      "expected": "FAIL",
+      "actual_fail": true,
+      "passed": true,
+      "detail": "failed checks=3/3"
+    },
+    {
+      "case": "valid-control",
+      "expected": "PASS",
+      "actual_fail": false,
+      "passed": true,
+      "detail": "failed checks=0/3"
+    }
+  ],
+  "summary": {
+    "total": 5,
+    "passed": 5,
+    "failed": 0
+  }
+}

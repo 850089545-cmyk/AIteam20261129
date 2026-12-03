@@ -1,0 +1,247 @@
+{
+  "authorization": "GPT-WB-20261202-19",
+  "run": {
+    "run_id": "local-20261202T024110Z",
+    "run_event": "manual-local",
+    "commit_sha": "local-uncommitted",
+    "repository": "n/a-local",
+    "python_version": "3.13.14",
+    "sqlite_version": "3.53.1",
+    "platform": "win32",
+    "expected_base_commit": "e006e1523f5589a8a393435259b96e9ffc099a93"
+  },
+  "validation_scope": "DB persistence semantics + backup/restore flow on the REAL frozen PersistentStore; NOT production-host durability; NOT production deployment",
+  "data": "synthetic only (TEST_SECRET-derived); no production keys, no real business data",
+  "generated_at": "2026-12-02T02:41:10Z",
+  "frozen_module": {
+    "imported_from": "C:\\Users\\huawei\\WorkBuddy\\2026-12-02-00-06-35\\repo\\automation\\sqlite_v1_staging\\frozen_ref\\review_auth_ed25519.py",
+    "class": "PersistentStore",
+    "sha256": "61655d32621dbceb349746567fd340ec7a77307afd6022e03447bb89b5cb99aa",
+    "sha256_locked_match": true,
+    "dependency_sha256": "638822e892b8999fb917dd510a9add3680458aa24ba3b79a37c579ea2ab15d14",
+    "dependency_sha256_locked_match": true,
+    "table_columns": {
+      "nonces": [
+        "nonce",
+        "kid",
+        "task",
+        "review_round",
+        "registered_at"
+      ],
+      "idem": [
+        "k",
+        "record",
+        "accepted_at"
+      ]
+    },
+    "pragmas": {
+      "journal_mode": "wal",
+      "synchronous_code": 2,
+      "synchronous_is_FULL": true
+    }
+  },
+  "snapshot_mechanism": {
+    "selected": "VACUUM INTO",
+    "rationale": "Single in-script mechanism; produces a consistent compact snapshot without an external CLI and without a second DB path. The workflow's former '.backup build/v1/validated.db' step silently created an EMPTY DB and overwrote the real snapshot (Muse S1) - removed."
+  },
+  "expected_nonce_count": 5,
+  "snapshot": {
+    "sha256": "5c4ced9ad2cf890f9a9561bc6d2bd74eddc5b6c7b9f569b9416f15c00523fecb",
+    "bytes": 20480,
+    "mechanism": "VACUUM INTO"
+  },
+  "cases": [
+    {
+      "case": "E3-post-commit-crash-persisted",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "COMMIT landed before SIGKILL; nonce persisted; replay rejected; integrity ok",
+      "ok": true,
+      "marker": {
+        "ok": true,
+        "t": 1796179270.484844
+      }
+    },
+    {
+      "case": "E4-normal-restart-persists-all",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "snapshot() identical after real PersistentStore reopen; all replays rejected"
+    },
+    {
+      "case": "E5-eight-process-nonce-contention",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "8 processes on ONE nonce: accepted=1, rejected=7, db rows=1",
+      "ok": true,
+      "results": [
+        "1",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    {
+      "case": "E6-eight-process-idem-contention",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "8 processes on ONE idem key (different nonces): accepted=1, rejected=7, db rows=1",
+      "ok": true,
+      "results": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    {
+      "case": "E7-stale-restore-observed-alert",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "OBSERVED forgotten=['7fcb7b8949dc8dcb606694344ce703f8e668b3b74d7564ff25341590e89246c8', 'e51b646f988623d3e87905668c92dd8a39d0621475e51792ecab20cac322ddda'] (count=2), retained=5; all retained nonces rejected; alert fields derived from observed sets and snapshot SHA; no-loss control produced NO alert (not hardcoded). Forgotten nonces are UNKNOWN at store layer: protocol-layer re-verification required; loss window=[True, True] (bounded by snapshot cadence, C-4 tentative).",
+      "ok": true,
+      "alert": {
+        "alert": "nonce_forgotten_by_stale_restore",
+        "freshness_window_hours": 24,
+        "observed_forgotten_count": 2,
+        "observed_forgotten_sample": [
+          "7fcb7b8949dc8dcb606694344ce703f8e668b3b74d7564ff25341590e89246c8",
+          "e51b646f988623d3e87905668c92dd8a39d0621475e51792ecab20cac322ddda"
+        ],
+        "observed_retained_count": 5,
+        "snapshot_sha256": "247eb0b6ea77a562050a8b5064420d6dbeaa9afa52c75e693ea69293649653e4",
+        "action": "re-verification required for forgotten nonces (fail-closed at protocol layer)"
+      },
+      "observed_forgotten": [
+        "7fcb7b8949dc8dcb606694344ce703f8e668b3b74d7564ff25341590e89246c8",
+        "e51b646f988623d3e87905668c92dd8a39d0621475e51792ecab20cac322ddda"
+      ],
+      "observed_retained_count": 5,
+      "no_loss_control_alert": null
+    },
+    {
+      "case": "E8a-write-failure-readonly-failclosed",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "query-only DB -> raw sqlite error=OperationalError: attempt to write a readonly database; no accepted state, no partial commit",
+      "ok": true,
+      "raw_outcome": "None",
+      "raw_exception": "OperationalError: attempt to write a readonly database"
+    },
+    {
+      "case": "E8b-enospc-isolated-failclosed",
+      "evidence_grade": "mechanism-simulation-fault-injected",
+      "passed": true,
+      "detail": "ENOSPC fault (isolated, host disk never filled) -> fill write stopped with [OperationalError: database or disk is full]; probe write failed with [OperationalError: database or disk is full]; probe NOT accepted during fault=True; seed row intact=True; integrity ok after fault=True; DB fully usable after fault removed (probe accepted on retry)=True",
+      "ok": true,
+      "raw_outcome": "None",
+      "raw_exception": "OperationalError: database or disk is full",
+      "fill_stopped_by": "OperationalError: database or disk is full",
+      "mechanism": "PRAGMA max_page_count cap -> genuine SQLite SQLITE_FULL"
+    },
+    {
+      "case": "E8c-caller-maps-write-failure-to-rejected",
+      "evidence_grade": "test-harness-caller-contract",
+      "passed": true,
+      "detail": "explicit harness mapping verified on 4 scenarios: duplicate-nonce->rejected/duplicate match=True; fresh-nonce->accepted/None match=True; readonly-db->rejected/write_failure_fail_closed match=True; enospc-fault->rejected/write_failure_fail_closed match=True. TEST HARNESS contract only - NOT the future production caller layer",
+      "ok": true,
+      "scenarios": [
+        {
+          "scenario": "duplicate-nonce",
+          "mapping": {
+            "status": "rejected",
+            "reason": "duplicate",
+            "exception": null
+          },
+          "expect": "rejected/duplicate",
+          "match": true
+        },
+        {
+          "scenario": "fresh-nonce",
+          "mapping": {
+            "status": "accepted",
+            "reason": null,
+            "exception": null
+          },
+          "expect": "accepted",
+          "match": true
+        },
+        {
+          "scenario": "readonly-db",
+          "mapping": {
+            "status": "rejected",
+            "reason": "write_failure_fail_closed",
+            "exception": "OperationalError: attempt to write a readonly database"
+          },
+          "expect": "rejected/write_failure_fail_closed",
+          "match": true
+        },
+        {
+          "scenario": "enospc-fault",
+          "mapping": {
+            "status": "rejected",
+            "reason": "write_failure_fail_closed",
+            "exception": "OperationalError: database or disk is full"
+          },
+          "expect": "rejected/write_failure_fail_closed",
+          "match": true
+        }
+      ]
+    },
+    {
+      "case": "REBUILD-idem-from-review-json-noncerebuilt-labeled",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "idem keys rebuilt from review.json semantics via the REAL PersistentStore; NONCES NOT REBUILT - loss window explicitly labeled (C-4 tentative); second-level race labeled unknown and re-verified, never default-accepted"
+    },
+    {
+      "case": "E1-crash-BEGIN-IMMEDIATE-to-INSERT",
+      "evidence_grade": "mechanism-simulation-instrumented-copy",
+      "passed": true,
+      "detail": "child killed strictly inside begin-insert; delay_hook effective (0.302s >= 0.300s); no partial row; integrity ok; nonce re-acceptable after restart",
+      "ok": true,
+      "window": "begin-insert",
+      "marker_enter": {
+        "window": "begin-insert",
+        "t": 1796179272.8358283
+      },
+      "marker_armed": {
+        "window": "begin-insert",
+        "t": 1796179273.1380582,
+        "delay": 0.3
+      },
+      "delay_hook_seconds": 0.3022
+    },
+    {
+      "case": "E2-crash-INSERT-to-COMMIT",
+      "evidence_grade": "mechanism-simulation-instrumented-copy",
+      "passed": true,
+      "detail": "child killed strictly inside insert-commit; delay_hook effective (0.302s >= 0.300s); no partial row; integrity ok; nonce re-acceptable after restart",
+      "ok": true,
+      "window": "insert-commit",
+      "marker_enter": {
+        "window": "insert-commit",
+        "t": 1796179273.5652802
+      },
+      "marker_armed": {
+        "window": "insert-commit",
+        "t": 1796179273.866951,
+        "delay": 0.3
+      },
+      "delay_hook_seconds": 0.3017
+    }
+  ],
+  "summary": {
+    "total": 11,
+    "passed": 11,
+    "failed": 0
+  }
+}

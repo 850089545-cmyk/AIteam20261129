@@ -1,0 +1,103 @@
+{
+  "harness": "tests/test_gate1_gate3_local.py (SQLite V1 staging)",
+  "authorization": "GPT-WB-20261202-21",
+  "honest_labeling": "LOCAL gate execution against synthetic API samples; NOT a cloud/Actions verification; no workflow run triggered",
+  "gate1_sample_basis": {
+    "run_meta_field_set_source": "live GET /repos/850089545-cmyk/AIteam20261129/actions/runs/46797978007, 2026-12-02; contains NO artifacts_count field",
+    "artifacts_list_shape_source": "live API (total_count/artifacts keys) + docs.github.com 2022-11-28 schema (artifact fields incl. expired, workflow_run.id), fetched 2026-12-02"
+  },
+  "gate1_scenarios": [
+    {
+      "id": "G1-P1-valid-real-shape-pass",
+      "expect_exit": 0,
+      "exit": 0,
+      "note": "sample has NO artifacts_count field anywhere (D-C1-1 fixed)"
+    },
+    {
+      "id": "G1-P2-workflow-name-assert-pass",
+      "expect_exit": 0,
+      "exit": 0
+    },
+    {
+      "id": "G1-N1-expired-artifact-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G1-N2-name-mismatch-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G1-N3-wrong-run-association-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G1-N4-total-count-zero-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G1-N5-conclusion-failure-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G1-N6-head-sha-mismatch-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G1-N7-workflow-name-mismatch-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G1-N8-missing-workflow-run-reject",
+      "expect_exit": 1,
+      "exit": 1
+    }
+  ],
+  "gate3_scenarios": [
+    {
+      "id": "G3-A1-jobA-new-manifest-exit0",
+      "expect_exit": 0,
+      "exit": 0,
+      "manifest_first_line": "41b39503898cdc338115bb27b8be3e922f3fe97b2a0986f7f30ce0848bfc0a59 *snapshot.db"
+    },
+    {
+      "id": "G3-B1-gate3-flat-layout-pass",
+      "expect_exit": 0,
+      "exit": 0
+    },
+    {
+      "id": "G3-B2-jobB-flat-layout-pass",
+      "expect_exit": 0,
+      "exit": 0
+    },
+    {
+      "id": "G3-C1-tampered-snapshot-reject",
+      "expect_exit": 1,
+      "exit": 1,
+      "output_excerpt": "FAILED"
+    },
+    {
+      "id": "G3-C2-missing-snapshot-reject",
+      "expect_exit": 1,
+      "exit": 1
+    },
+    {
+      "id": "G3-D1-old-prefixed-manifest-fails-defect-demo",
+      "expect_exit": 1,
+      "exit": 1,
+      "note": "reproduces the 39470aea Job A manifest shape on the flat layout"
+    }
+  ],
+  "gate3_synthetic_snapshot_sha256": "41b39503898cdc338115bb27b8be3e922f3fe97b2a0986f7f30ce0848bfc0a59",
+  "totals": {
+    "scenarios": 16,
+    "as_expected": 16,
+    "unexpected": 0
+  }
+}

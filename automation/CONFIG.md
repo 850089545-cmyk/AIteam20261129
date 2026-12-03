@@ -1,7 +1,20 @@
+# 【测试分支口径】v2.4 review 集成（GPT-WB-20261202-03｜本分支 automation/v24-review-integration）
+
+> 本节仅描述**测试分支**状态，置于文件最前；下方「v2.3 受控部署」口径块及其后历史正文逐字保留，不回溯改写。
+> **时间性状态断言的唯一来源是 `automation/state/state_of_record.json`**（v2.4 新增）；本节与该文件冲突时，以该文件为准。
+
+- 授权：`GPT-WB-20261202-03`（GPT 总负责人，v2.4 测试分支开发）。
+- 本分支从 main HEAD `24b59e4c9030bf87c373a6af9bdf5303e333a4a0` 创建；**main 未被修改**，生产 CONFIG / 生产 prompt / 生产自动化均未触碰。
+- **v2.4 未部署**：本分支改动不构成生产配置切换；合并与部署须 Muse 审核通过后由 GPT 另行裁决。
+- v2.4 增量（仅本分支生效）：(1) `automation/state/state_of_record.json` 单一状态来源；(2) 消费者写入白名单新增 `automation/state/review.json`（仅限追加自己的 `pending_review` 条目与补写，绝不改写 Muse 侧字段）；(3) 新增 `automation/AUTOMATION_PROMPT_V24.md`（§15 审核入队 + §10 白名单修订 + §16 静态契约统一）；(4) 新增 `scripts/review_queue.py` 与 `scripts/ai_team_v24_test.py`（新增测试**单独统计**，`scripts/run_all_tests.py` 及原 170 项回归逐字未动）。
+- 协议不变式 I1–I14、CAS（原始快照 SHA）、租约梯子 `7200 + 12×600 = 14400` **全部不变**；v2.4 仅在其上增加 review.json 索引文件的写入协议。
+
+---
+
 # 【当前生效状态】v2.3 受控部署（GPT-DEPLOY-20261201-01）
 
-> 本节是**唯一当前生效口径**，置于文件最前；下方标题、状态块与全部正文均为合并前在测试分支形成的历史原文，按「不回溯改写」惯例逐字保留。
-> 若下方历史正文中的「测试分支 / 未部署 / 需另行授权 / f119c49」等表述与本节冲突，**一律以本节为准**。
+> 本节是**唯一当前生效口径**，置于文件最前；下方标题、状态块与全部正文均为合并前在测试分支形成的历史原文，按「不回溯改写」惯例逐字保留。 <!-- [F6-订正 2026-12-02] 本节降级为历史口径块：v2.4 起时间性状态断言的唯一来源是 automation/state/state_of_record.json，当前生效组合见本文件顶部测试分支口径块与该文件 -->
+> 若下方历史正文中的「测试分支 / 未部署 / 需另行授权 / f119c49」等表述与本节冲突，**一律以本节为准**。 <!-- [F6-订正 2026-12-02] 此处「未部署」为元引用（指代下方历史正文的字样），不代表当前状态；当前状态见文件顶部口径块与 automation/state/state_of_record.json -->
 
 - 授权：`GPT-DEPLOY-20261201-01`（GPT 总负责人，v2.3 受控部署与试运行）。
 - PR #6 已合并至 `main`，merge commit：`023e92d44b0ee490c596d5624ad453341268c5b6`；已审核基线 HEAD `633eda960c72cac9efe9f86538c48e719e82784d` 的代码、测试与 workflow **未被改写**。
@@ -9,17 +22,19 @@
 - **WorkBuddy 自动化 `fe517472-…` 的 prompt 已切换为 v2.3**（部署态完整稿见 `automation/AUTOMATION_PROMPT_V23_DEPLOYED.md`）；状态仍为 **PAUSED**，定时执行**未恢复**，未投放真实业务任务。
 - **C4 仍为阶段性交付，不标记最终通过**：生产 CONFIG 切换已执行，但端到端试运行、Muse 最终独立审核与 GPT 正式上线裁决尚未完成。
 - 合并后 GitHub Actions 的 10 分钟 cron 已在 `main` 生效（`queue` 作业只扫描入队、不执行任务）；该自动调度源及与受控试运行的并行写入风险已如实写入部署报告，是否停用由 GPT 裁决，本授权未包含修改 workflow。
-- 历史正文保留的 `未部署` / `PAUSED` / `f119c49` / `阶段性` 等字样是**部署前快照**，不代表当前状态；静态契约测试因此仍会在形式上通过，其语义过期问题在部署报告中明确标注，建议后续单独授权更新契约并重新送审。
+- 历史正文保留的 `未部署` / `PAUSED` / `f119c49` / `阶段性` 等字样是**部署前快照**，不代表当前状态；静态契约测试因此仍会在形式上通过，其语义过期问题在部署报告中明确标注，建议后续单独授权更新契约并重新送审。 <!-- [F6-订正 2026-12-02] 此处「未部署」为元引用，同上；契约更新已在 GPT-WB-20261202-14/16/17 授权链下完成，当前状态以 automation/state/state_of_record.json 为准 -->
 
 ---
 
 # 方案 A 配置说明（v2.3｜测试分支｜未部署）
 
+<!-- [F6-订正 2026-12-02] 此标题中的「未部署」表述已过期：本文件现位于本测试分支且 v2.3 已部署至 main（PR #6 已合并）；当前状态见文件顶部口径块与 automation/state/state_of_record.json -->
+
 > **本文件状态（必读，2026-12-01 GPT 上线前最终整改指令 C4）**
 >
 > - 本文件**仅存在于 `automation/plan-a-poll`（PR #6 测试分支）**，已按 GPT 授权更新为 **v2.3 配置说明**。`main` 当前 HEAD 仍为 `f119c49e7a36ab9dbfa41d2d98373e05701b945c`，**`main` 上不存在 `automation/CONFIG.md`，本轮未对 `main` 做任何写入**——「不得改变 main 上的生产配置」已遵守。
-> - **v2.3 未部署**：现有每小时自动化 `fe517472-e9de-4251-88a1-44a29359143f` 仍为 **PAUSED**，其 prompt 正文仍是 **v2**。切换 prompt、切换生产配置、重新启用自动化、合并 PR #6，均需仓库所有者/GPT **另行书面授权**，本轮一律未执行。不得把本文件当作生效的生产配置，也不得据此认定 C4 已最终通过。
-> - 权威指令：`automation/AUTOMATION_PROMPT_V23_FULL.md`（完整、可独立运行、未部署）与 `automation/AUTOMATION_PROMPT_V23.md`（协议 delta 与订正说明）。`automation/CONFIG_V23_DRAFT.md` 是 C4 阶段性草案，**作为历史文档保留**，不再作为配置口径；四方一致性核对见 `automation/C4_CONFIG_CONSISTENCY_CHECK.md`。
+> - **v2.3 未部署**：现有每小时自动化 `fe517472-e9de-4251-88a1-44a29359143f` 仍为 **PAUSED**，其 prompt 正文仍是 **v2**。切换 prompt、切换生产配置、重新启用自动化、合并 PR #6，均需仓库所有者/GPT **另行书面授权**，本轮一律未执行。不得把本文件当作生效的生产配置，也不得据此认定 C4 已最终通过。 <!-- [F6-订正 2026-12-02] 此处「v2.3 未部署」表述已过期：v2.3 已部署 main（PR #6 已合并，见上方口径块）；当前状态见 automation/state/state_of_record.json -->
+> - 权威指令：`automation/AUTOMATION_PROMPT_V23_FULL.md`（完整、可独立运行、未部署）与 `automation/AUTOMATION_PROMPT_V23.md`（协议 delta 与订正说明）。`automation/CONFIG_V23_DRAFT.md` 是 C4 阶段性草案，**作为历史文档保留**，不再作为配置口径；四方一致性核对见 `automation/C4_CONFIG_CONSISTENCY_CHECK.md`。 <!-- [F6-订正 2026-12-02] 此处「未部署」表述已过期；当前状态见文件顶部口径块与 automation/state/state_of_record.json -->
 > - 已完成的 C5：`.github/workflows/ai-team-poll.yml` 的 `verify` 作业在 **Python 3.11** 上通过 `scripts/run_all_tests.py` 跑全套（见 `automation/C5_CI_VERIFICATION_REPORT.md`）。已关闭的 C6：`automation/C6_LEGACY_RESULTS_PROVENANCE.md`。
 > - C3 最终整改：GPT 原则上接受 Muse 第三轮 `AUDIT_ROUND3_MUSE.md` §4 建议，保留 600s / 12 次，**最大租期由旧值收紧为 14400 秒**（见 §4.2）。
 > - 授权依据：Issue #5（2026-11-30 批准方案 A）；GPT 第三轮/第四阶段/上线前最终整改指令。范围：仅测试分支文档、测试与代码；未改 `main`、未改生产配置、未恢复自动化、未执行真实业务任务。
@@ -136,7 +151,7 @@ stale / 时间戳缺失或畸形 / 他人 claim **不算活实例**，仍须可�
 
 ## 10. 实现状态（如实标注）
 
-- 本文件（v2.3 配置说明）与 `AUTOMATION_PROMPT_V23_FULL.md` 均为**未部署**文档；生产自动化 `fe517472-…`：**PAUSED**，prompt 仍为 v2。
+- 本文件（v2.3 配置说明）与 `AUTOMATION_PROMPT_V23_FULL.md` 均为**未部署**文档；生产自动化 `fe517472-…`：**PAUSED**，prompt 仍为 v2。 <!-- [F6-订正 2026-12-02] 此行「未部署」表述已过期（v2.3 已部署 main）；「PAUSED / prompt 仍为 v2」的实时状态以 automation/state/state_of_record.json 为准 -->
 - 代码级验证全部为**离线隔离测试 + GitHub Actions Python 3.11 的 verify**；真实 `schedule` run、`queue` 作业写队列、自动化本体真实驱动、真实业务任务链路、真实长任务心跳链路、真实 GitHub API 同毫秒双写、Actions runner 上的连续压力验证与 `if: failure()` 持久化、Muse 自动审核，一律**未验证**。
 - 总体仍为「部分启用 / 待审核」，PR #6 保持 `open` / 未合并。
 
@@ -149,8 +164,8 @@ stale / 时间戳缺失或畸形 / 他人 claim **不算活实例**，仍须可�
 | C1 原始快照 SHA CAS + 稳定性 | `scripts/cas_harness.py`、§4.1、压力日志 | 已满足 |
 | C2 `recovered_after_failed` 四动作 + 反向对照 | `AUTOMATION_PROMPT_V23.md` §3.1、本文 §6、`ai_team_acceptance_test.py` | 已满足 |
 | C3 心跳 / 上限 / 唯一 run_id / WORKER_ID 重叠 | `AUTOMATION_PROMPT_V23.md` §4、本文 §4.2–4.4 | **本轮已按 GPT 指令把最大租期改为 14400 并补边界/并发实测**；参数逻辑关系仍由 Muse 定向复核 |
-| C4 完整 prompt + **CONFIG 正文同步 v2.3** + N6 订正 | `AUTOMATION_PROMPT_V23_FULL.md`、**本文（测试分支 v2.3）**、V23 §0/§6 订正 | **阶段性满足**：GPT 授权测试分支 CONFIG 更新至 v2.3；`main` 生产配置未改、v2.3 未部署，**C4 不标记最终通过** |
+| C4 完整 prompt + **CONFIG 正文同步 v2.3** + N6 订正 | `AUTOMATION_PROMPT_V23_FULL.md`、**本文（测试分支 v2.3）**、V23 §0/§6 订正 | **阶段性满足**：GPT 授权测试分支 CONFIG 更新至 v2.3；`main` 生产配置未改、v2.3 未部署，**C4 不标记最终通过** <!-- [F6-订正 2026-12-02] 此格「v2.3 未部署」表述已过期：v2.3 已部署 main；C4 的实时状态以 automation/state/state_of_record.json 为准 --> |
 | C5 CI 接线 + Python 3.11 `verify=success` | `.github/workflows/ai-team-poll.yml`、`C5_CI_VERIFICATION_REPORT.md` | 已满足（最终 HEAD 的 verify 见最终整改报告） |
 | C6 两份历史结果文件 | `C6_LEGACY_RESULTS_PROVENANCE.md`、`automation/state/c6-legacy-results.json` | 本轮按 GPT 决定关闭：保留原文、补真实来源与状态标记、不伪造验收 |
 
-**结论**：C4 仅为阶段性交付、v2.3 未部署、真实运行零记录；**不得宣告 C1–C6 全部验收通过**。合并、切换生产配置、重新启用自动化、投放真实业务任务均须 GPT / 所有者另行裁决。
+**结论**：C4 仅为阶段性交付、v2.3 未部署、真实运行零记录；**不得宣告 C1–C6 全部验收通过**。合并、切换生产配置、重新启用自动化、投放真实业务任务均须 GPT / 所有者另行裁决。 <!-- [F6-订正 2026-12-02] 此行「v2.3 未部署」与「真实运行零记录」两处表述均已过期：v2.3 已部署 main；main 的 schedule 已实际运行多次（截至 2026-12-02T00:20Z 观测共 4 次：#204/#205/#212/#218）且全部零写入；当前状态以 automation/state/state_of_record.json 为准 -->

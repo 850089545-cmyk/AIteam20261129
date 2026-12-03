@@ -1,0 +1,44 @@
+{
+  "validation_scope": "cross-runner restore/replay verification on the synthetic artifact",
+  "authorization": "GPT-WB-20261202-20",
+  "run": {
+    "run_id": "local-20261202T042020Z",
+    "run_event": "manual-local",
+    "commit_sha": "local-uncommitted",
+    "repository": "n/a-local",
+    "python_version": "3.13.14",
+    "sqlite_version": "3.53.1",
+    "platform": "win32",
+    "expected_base_commit": "39470aead0b0dd43ba59dfbbaadd8372504f39be"
+  },
+  "artifact_snapshot": {
+    "sha256": "0afa3c2ff96bc709ef155860ae9ffc0820ffaa6e35873d77fece3d8511aa4a94",
+    "bytes": 20480
+  },
+  "generated_at": "2026-12-02T04:20:20Z",
+  "cases": [
+    {
+      "case": "V1-snapshot-real-module-schema-and-exact-count",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "frozen_sha_match=True, file_nonempty=True, schema={'nonces': ['nonce', 'kid', 'task', 'review_round', 'registered_at'], 'idem': ['k', 'record', 'accepted_at']}, integrity=True, nonce_rows=5 (expected 5)"
+    },
+    {
+      "case": "V2-restore-replay-rejected-and-unknown-accepted",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "known nonce replay rejected=True, unknown accepted=True, idem hit rejected=True, nonces after=6"
+    },
+    {
+      "case": "V3-observed-nonce-set-matches-expected-no-silent-loss",
+      "evidence_grade": "evidence-grade-real-module",
+      "passed": true,
+      "detail": "observed=5, missing=[], extra=[], alert=None, all expected nonces rejected=True"
+    }
+  ],
+  "summary": {
+    "total": 3,
+    "passed": 3,
+    "failed": 0
+  }
+}
