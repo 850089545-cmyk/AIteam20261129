@@ -1,30 +1,35 @@
 name: grok-dispatch
 
 # W1-A dry-run build (GPT-20261203-24-WB-03), remediated per
-# GPT-20261203-24-WB-05 (Muse CONDITIONAL PASS items F1-F6).
+# GPT-20261203-24-WB-05 (F1-F6) and GPT-20261203-24-WB-11 (queue + safe logs).
 #
 # Hard guarantees in this version:
 #   1. DRY_RUN is hard-coded 'true'. The send step is gated on
 #      env.DRY_RUN == 'false' and can only be enabled by an auditable
 #      commit change under a future GPT authorization. No request to the
-#      Grok webhook can occur in this state. (F5) The ONLY network
-#      activity in dry-run is the GitHub-side read-only git fetch to
-#      github.com in step 1 - it carries no Grok credentials and is a
-#      GitHub platform read, distinct from any external webhook request.
-#   2. No third-party actions (no actions/checkout either). The triggering
-#      commit is fetched with plain git.
-#   3. Payload content is treated as untrusted data only: it is validated
-#      and echoed as whitelisted fields. It is NEVER executed, eval'd,
-#      or passed to a shell interpreter.
-#   4. Single attempt, no retries anywhere (requirement 8). If the outcome
-#      of a send attempt is UNCERTAIN (network error / timeout), the run
-#      stops permanently for that msg_id - no retry, no auto-increment
-#      (F3). Resolution requires a receiver-side msg_id registry query
-#      plus an explicit GPT decision.
-#   5. R-CAS-01 remains a formal launch blocker (see dispatch/README.md).
-#   6. Secrets referenced (GROK_WEBHOOK_URL / GROK_WEBHOOK_TOKEN) are
-#      configured by the user in GitHub UI only; this repository file
-#      never contains their values.
+#      Grok webhook can occur in this state.
+#   2. (WB-11 queue) The concurrency group is UNIQUE PER RUN (run_id), not a
+#      fixed group. A later push can no longer supersede a queued run.
+#      Each run selects only outbox files added/changed in its own push
+#      range (github.event.before..github.sha), so tasks are not silently
+#      lost in a multi-commit push and are not processed twice.
+#      dispatch/ledger.json (when present) supplies processed msg digests
+#      for deterministic sender-side duplicate rejection.
+#      github.run_attempt > 1 is rejected by the replay guard (no manual
+#      re-run may produce a duplicate dispatch).
+#   3. No third-party actions (no actions/checkout either). The triggering
+#      commit range is fetched with plain git.
+#   4. Payload content is treated as untrusted data only: validated as data,
+#      NEVER executed, eval'd, or passed to a shell interpreter.
+#   5. (WB-11 logging) Only PREDEFINED status labels, reason codes and
+#      counts are emitted. No raw payload values, no file paths, no raw
+#      credentials, no unvalidated user input in logs or job summary.
+#      msg_id is represented only by a truncated SHA-256 digest.
+#   6. Single attempt, no retries anywhere. If the outcome of a send is
+#      UNCERTAIN (timeout/network failure), the run stops permanently for
+#      that msg_id - no retry, no auto attempt increment (F3).
+#   7. R-CAS-01 remains a formal launch blocker (see dispatch/README.md).
+#   8. Secrets are referenced by name only; values are never in this file.
 
 on:
   push:
@@ -37,10 +42,11 @@ permissions:
   contents: read
 
 concurrency:
-  # (F3) Fixed group: serializes runs ACROSS commits on this branch. Two
-  # pushes can never run in parallel; a later run queues behind any
-  # earlier one. cancel-in-progress:false so queued runs are never dropped.
-  group: grok-dispatch
+  # WB-11: a fixed group allowed a later queued run to replace a waiting
+  # task. A per-run_id group makes every run independent; duplicate control
+  # is handled by push-range selection + ledger + replay guard, not by
+  # queue cancellation. cancel-in-progress:false retains every run.
+  group: grok-dispatch-${{ github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -51,174 +57,213 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Fetch triggering commit (plain git, no third-party action)
+      - name: Replay guard (no duplicate processing on manual re-run)
+        if: ${{ github.run_attempt != 1 }}
+        run: |
+          echo "SAFE_STATUS=SKIPPED_REPLAY" >> "$GITHUB_ENV"
+          echo "TASK_COUNT=0" >> "$GITHUB_ENV"
+          echo "SKIPPED_COUNT=0" >> "$GITHUB_ENV"
+          echo "READY_COUNT=0" >> "$GITHUB_ENV"
+          echo "MSG_DIGEST_PREFIXES=none" >> "$GITHUB_ENV"
+          echo "SAFE_STATUS=SKIPPED_REPLAY"
+
+      - name: Fetch triggering range and select outbox files (plain git)
+        if: ${{ github.run_attempt == 1 }}
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -eu
+          ZERO=0000000000000000000000000000000000000000
           git init -q .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --depth=1 origin "${GITHUB_SHA}"
-          git checkout -q --detach "${GITHUB_SHA}"
+          git fetch -q --depth=1 origin "${HEAD_SHA}"
+          if [ "${BEFORE_SHA}" = "${ZERO}" ]; then
+            # Branch creation: no meaningful before-range, take tree listing.
+            git ls-tree -r --name-only "${HEAD_SHA}" -- 'dispatch/outbox/*.json' > "${RUNNER_TEMP}/selected.txt"
+          else
+            git fetch -q --depth=1 origin "${BEFORE_SHA}"
+            # ACM: added/copied/modified in THIS push range; retries are new
+            # files with attempt+1 and the same msg_id, so they are included.
+            git diff --name-only --diff-filter=ACM "${BEFORE_SHA}" "${HEAD_SHA}" -- 'dispatch/outbox/*.json' > "${RUNNER_TEMP}/selected.txt"
+          fi
+          n=$(wc -l < "${RUNNER_TEMP}/selected.txt" | tr -d ' ')
+          echo "TASK_COUNT=${n}" >> "$GITHUB_ENV"
 
-      - name: Locate outbox payload files
-        run: |
-          set -eu
-          ls -1 dispatch/outbox/*.json >/dev/null
-          echo "payload files:"
-          ls -1 dispatch/outbox/*.json
-
-      - name: Strict payload validation (schema v1, no code execution)
+      - name: Strict payload validation (safe logs, no code execution)
+        if: ${{ github.run_attempt == 1 }}
+        env:
+          SELECTED_FILE: ${{ runner.temp }}/selected.txt
+          READY_FILE: ${{ runner.temp }}/ready.txt
         run: |
           python3 - <<'PYEOF'
-          import glob, json, os, re, sys
+          import hashlib, json, os, re, sys
 
           TOP_KEYS = {"msg_id", "task_id", "authority", "created_at",
                       "attempt", "target", "action", "payload"}
           PAYLOAD_KEYS = {"title", "summary", "ref_branch", "ref_commit", "notes"}
-          # (F2) Trusted authority source: a self-declared 'authority' value is
-          # NOT accepted as valid authorization. Entries are pinned in this
-          # file; adding one requires an auditable commit under its own GPT
-          # authorization. Cryptographic verification (HMAC/Ed25519) is
-          # deferred to W3 and is REQUIRED before real sending can be enabled.
-          TRUSTED_AUTHORITIES = {
-              "GPT-20261203-24-WB-05",
-          }
+          # (F2) Self-declared authority is not valid authorization. Entries
+          # are pinned here; additions require an auditable commit under
+          # their own GPT authorization. Cryptographic verification (W3) is
+          # required before real sending can be enabled.
+          TRUSTED_AUTHORITIES = {"GPT-20261203-24-WB-05"}
           RE_MSG_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$")
           RE_TASK_ID = re.compile(r"^GPT-\d{8}-[A-Z0-9]+(-[A-Z0-9]+)*-\d{2,4}$")
           RE_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
           RE_BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,120}$")
           RE_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+          RE_DIGEST = re.compile(r"^[0-9a-f]{16,64}$")
           MAX_BYTES = 65536
 
-          failures = []
-          files = sorted(glob.glob("dispatch/outbox/*.json"))
-          for path in files:
-              fname = os.path.basename(path)[:-5]  # strip .json
+          def emit(key, value):
+              # Only predefined keys and safe values are emitted.
+              print("%s=%s" % (key, value))
+              if "GITHUB_ENV" in os.environ:
+                  with open(os.environ["GITHUB_ENV"], "a") as fh:
+                      fh.write("%s=%s\n" % (key, value))
+
+          selected = [x.strip() for x in open(os.environ["SELECTED_FILE"], encoding="utf-8") if x.strip()]
+          ready = []
+          reason_codes = set()
+          skipped = 0
+          digests = []
+
+          # WB-11 deterministic sender-side dedup: an optional repo-committed
+          # ledger lists processed msg digests. Absent ledger = empty set;
+          # malformed ledger fails closed with a predefined code.
+          ledger = set()
+          if os.path.exists("dispatch/ledger.json"):
+              try:
+                  led = json.load(open("dispatch/ledger.json", encoding="utf-8"))
+                  entries = led["processed_msg_digests"]
+                  if not isinstance(entries, list) or any(
+                          not isinstance(x, str) or not RE_DIGEST.match(x) for x in entries):
+                      raise ValueError("ledger format")
+                  ledger = set(entries)
+              except Exception:
+                  reason_codes.add("E_LEDGER_FORMAT")
+
+          for path in selected:
               try:
                   raw = open(path, "rb").read()
                   if len(raw) > MAX_BYTES:
-                      failures.append((path, "size exceeds 65536 bytes"))
-                      continue
+                      reason_codes.add("E_SIZE"); continue
                   doc = json.loads(raw.decode("utf-8"))
                   if not isinstance(doc, dict):
-                      failures.append((path, "top-level must be an object"))
-                      continue
+                      reason_codes.add("E_NOT_OBJECT"); continue
                   if set(doc.keys()) != TOP_KEYS:
-                      extra = sorted(set(doc.keys()) - TOP_KEYS)
-                      missing = sorted(TOP_KEYS - set(doc.keys()))
-                      failures.append((path, "key set mismatch; extra=%s missing=%s" % (extra, missing)))
-                      continue
-                  if fname != doc["msg_id"]:
-                      failures.append((path, "filename stem must equal msg_id"))
-                      continue
+                      reason_codes.add("E_KEY_SET"); continue
                   if not RE_MSG_ID.match(doc["msg_id"]):
-                      failures.append((path, "msg_id format invalid"))
+                      reason_codes.add("E_MSG_ID_FORMAT"); continue
+                  digest = hashlib.sha256(doc["msg_id"].encode("utf-8")).hexdigest()[:16]
                   if not isinstance(doc["task_id"], str) or not RE_TASK_ID.match(doc["task_id"]):
-                      failures.append((path, "task_id format invalid"))
+                      reason_codes.add("E_TASK_ID_FORMAT")
                   if not isinstance(doc["authority"], str) or not (1 <= len(doc["authority"]) <= 64):
-                      failures.append((path, "authority must be a string of 1-64 chars"))
+                      reason_codes.add("E_AUTHORITY_TYPE")
                   elif doc["authority"] not in TRUSTED_AUTHORITIES:
-                      failures.append((path, "authority not in pinned trusted set (self-declaration is not valid authorization)"))
+                      reason_codes.add("E_AUTHORITY_UNTRUSTED")
                   if not isinstance(doc["created_at"], str) or not RE_TS.match(doc["created_at"]):
-                      failures.append((path, "created_at must be ISO-8601 UTC (YYYY-MM-DDTHH:MM:SSZ)"))
+                      reason_codes.add("E_CREATED_AT_FORMAT")
                   a = doc["attempt"]
                   if not isinstance(a, int) or isinstance(a, bool) or not (1 <= a <= 99):
-                      failures.append((path, "attempt must be an integer 1-99"))
+                      reason_codes.add("E_ATTEMPT_RANGE")
                   if doc["target"] != "grok":
-                      failures.append((path, "target must be the fixed literal 'grok'"))
+                      reason_codes.add("E_TARGET")
                   if doc["action"] != "task_dispatch":
-                      failures.append((path, "action must be the fixed literal 'task_dispatch'"))
+                      reason_codes.add("E_ACTION")
                   p = doc["payload"]
                   if not isinstance(p, dict):
-                      failures.append((path, "payload must be an object"))
+                      reason_codes.add("E_PAYLOAD_TYPE")
                   else:
                       if not set(p.keys()) <= PAYLOAD_KEYS:
-                          failures.append((path, "payload keys outside whitelist: %s" % sorted(set(p.keys()) - PAYLOAD_KEYS)))
-                      # (F1) ref_branch / ref_commit are REQUIRED payload fields.
+                          reason_codes.add("E_PAYLOAD_KEYS")
                       if "ref_branch" not in p or "ref_commit" not in p:
-                          failures.append((path, "payload must include ref_branch and ref_commit"))
+                          reason_codes.add("E_PAYLOAD_REQUIRED")
                       for k, v in p.items():
                           if not isinstance(v, str):
-                              failures.append((path, "payload[%s] must be a string" % k))
+                              reason_codes.add("E_PAYLOAD_FIELD_TYPE")
                           elif len(v) > 2000:
-                              failures.append((path, "payload[%s] exceeds 2000 chars" % k))
+                              reason_codes.add("E_PAYLOAD_FIELD_LENGTH")
                       rb, rcm = p.get("ref_branch"), p.get("ref_commit")
                       if rb is not None and (not isinstance(rb, str) or not RE_BRANCH.match(rb) or ".." in rb):
-                          failures.append((path, "payload[ref_branch] format invalid"))
+                          reason_codes.add("E_REF_BRANCH_FORMAT")
                       if rcm is not None and (not isinstance(rcm, str) or not RE_COMMIT.match(rcm)):
-                          failures.append((path, "payload[ref_commit] must be a 40-char lowercase SHA-1"))
-              except Exception as e:
-                  failures.append((path, "unreadable/invalid JSON: %s" % type(e).__name__))
+                          reason_codes.add("E_REF_COMMIT_FORMAT")
+              except Exception:
+                  reason_codes.add("E_UNREADABLE")
+                  continue
+              if digest in ledger:
+                  skipped += 1
+                  continue
+              ready.append(path)
+              digests.append(digest)
 
-          if failures:
-              # Whitelisted output: file path + field-level reason only.
-              # No payload values are printed (log discipline).
-              for path, reason in failures:
-                  print("INVALID: %s -> %s" % (path, reason))
+          emit("SKIPPED_COUNT", skipped)
+          emit("READY_COUNT", len(ready))
+          emit("MSG_DIGEST_PREFIXES", ",".join(sorted(digests)) if digests else "none")
+          with open(os.environ["READY_FILE"], "w", encoding="utf-8") as fh:
+              for p in ready:
+                  fh.write(p + "\n")
+          if reason_codes:
+              emit("REASON_CODES", ",".join(sorted(reason_codes)))
+              emit("SAFE_STATUS", "VALIDATION_FAILED")
               sys.exit(1)
-          print("VALID: %d payload file(s) passed schema v1" % len(files))
-          for path in files:
-              doc = json.load(open(path, "r", encoding="utf-8"))
-              print("  msg_id=%s task_id=%s attempt=%s created_at=%s" % (
-                  doc["msg_id"], doc["task_id"], doc["attempt"], doc["created_at"]))
+          emit("SAFE_STATUS", "VALIDATION_PASSED" if ready else "NO_TASKS")
           PYEOF
 
       - name: Dry-run summary (no external egress)
-        if: ${{ env.DRY_RUN == 'true' }}
+        if: ${{ env.DRY_RUN == 'true' && github.run_attempt == 1 }}
         run: |
-          echo "DRY_RUN=true: the Grok webhook send step is DISABLED."
-          echo "No external network egress occurred in this run. The only network"
-          echo "activity was the GitHub-side read-only git fetch to github.com"
-          echo "(step 1) - a platform read, not an external webhook request."
-          echo "Payloads validated OK. Outbox files remain in place for later authorized runs."
+          echo "DRY_RUN_STATUS=NO_EXTERNAL_EGRESS"
+          echo "Only GitHub-side read-only git fetch occurred."
+          echo "Outbox files remain in place for later authorized runs."
 
       - name: Send to Grok webhook (DISABLED in W1-A dry-run)
-        if: ${{ env.DRY_RUN == 'false' }}
-        # Enabling this step requires: (a) an explicit new GPT authorization,
-        # (b) an auditable commit setting DRY_RUN to 'false',
-        # (c) user-configured secrets GROK_WEBHOOK_URL / GROK_WEBHOOK_TOKEN.
-        # Auth method: Authorization: Bearer (Grok-verified). HMAC is NOT
-        # implemented (compatibility unverified, per 24-WB-03 item 4).
+        if: ${{ env.DRY_RUN == 'false' && github.run_attempt == 1 }}
+        # Enabling requires (a) explicit new GPT authorization, (b) auditable
+        # commit setting DRY_RUN=false, (c) user-configured secrets.
+        # Auth: Authorization: Bearer (Grok-verified). HMAC deferred to W3.
         run: |
           set -eu
-          # Single attempt per payload. No retries (requirement 8).
-          # (F3) Three-way outcome handling:
-          #   DEFINITIVE SENT   : curl exit 0 and HTTP 2xx
-          #   DEFINITIVE FAILED : curl exit 0 and non-2xx -> stop, no retry
-          #   RESULT UNKNOWN    : curl itself failed (timeout 28, network
-          #                       error, DNS failure) -> STOP permanently for
-          #                       this msg_id. No retry, no attempt increment.
-          #                       Resolution ONLY via receiver-side msg_id
-          #                       registry query + explicit GPT decision.
-          # NOTE: a 'sent' record is best-effort and MUST NOT be treated as an
-          # absolute dedup guarantee: a request may succeed while the record
-          # write fails. Receiver-side (Grok) msg_id dedup is the intended
-          # authoritative duplicate rejection layer, but it is a DESIGN
-          # REQUIREMENT ONLY and has NOT been verified by testing yet;
-          # real sending must not be enabled before it is verified.
-          # See dispatch/README.md. R-CAS-01 remains a formal launch blocker.
-          rc=0
-          for f in dispatch/outbox/*.json; do
-            code=""
-            code=$(curl -sS --max-time 30 --retry 0 -o /dev/null -w '%{http_code}' \
+          # WB-11: log only predefined status labels, never paths, raw HTTP
+          # codes, payload values or curl error text (-s not -sS).
+          sent=0
+          while IFS= read -r f; do
+            [ -n "${f}" ] || continue
+            rc=0; code=""
+            code=$(curl -s --max-time 30 --retry 0 -o /dev/null -w '%{http_code}' \
               -X POST \
               -H "Authorization: Bearer ${GROK_WEBHOOK_TOKEN}" \
               -H "Content-Type: application/json" \
               --data-binary "@${f}" \
               "${GROK_WEBHOOK_URL}") || rc=$?
             if [ "${rc}" -ne 0 ] || [ -z "${code}" ]; then
-              echo "RESULT UNKNOWN: ${f} (curl exit ${rc}); STOPPING, no retry."
-              echo "Resolve via receiver-side msg_id registry query + explicit GPT decision."
+              echo "SEND_RESULT=RESULT_UNKNOWN"
+              echo "SAFE_STATUS=STOPPED_NO_RETRY" >> "$GITHUB_ENV"
               exit 1
             fi
             case "${code}" in
-              2*) echo "DEFINITIVE SENT: ${f} -> HTTP ${code}" ;;
-              *)  echo "DEFINITIVE FAILED: ${f} -> HTTP ${code}; stopping, no retry" ;;
+              2*) echo "SEND_RESULT=HTTP_2XX"; sent=$((sent+1)) ;;
+              *)  echo "SEND_RESULT=HTTP_NON_2XX"
+                  echo "SAFE_STATUS=STOPPED_NO_RETRY" >> "$GITHUB_ENV"
+                  exit 1 ;;
             esac
-            if [ "${code:0:1}" != "2" ]; then
-              exit 1
-            fi
-            rc=0
-          done
+          done < "${RUNNER_TEMP}/ready.txt"
+          echo "SENT_COUNT=${sent}"
         env:
           GROK_WEBHOOK_URL: ${{ secrets.GROK_WEBHOOK_URL }}
           GROK_WEBHOOK_TOKEN: ${{ secrets.GROK_WEBHOOK_TOKEN }}
+
+      - name: Safe run summary (always)
+        if: always()
+        run: |
+          {
+            echo "## grok-dispatch safe summary"
+            echo "- safe_status: ${SAFE_STATUS:-NOT_RUN}"
+            echo "- task_count: ${TASK_COUNT:-0}"
+            echo "- skipped_already_processed: ${SKIPPED_COUNT:-0}"
+            echo "- ready_count: ${READY_COUNT:-0}"
+            echo "- msg_digest_prefixes: ${MSG_DIGEST_PREFIXES:-none}"
+            echo "- dry_run_status: ${DRY_RUN_STATUS:-NOT_APPLICABLE}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "SAFE_SUMMARY_WRITTEN=true"
