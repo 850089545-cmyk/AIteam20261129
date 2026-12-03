@@ -1,0 +1,16 @@
+{
+  "msg_id": "w1c-test-0001",
+  "task_id": "GPT-20261203-24-WB-05",
+  "authority": "GPT-20261203-24-WB-05",
+  "created_at": "2026-12-03T03:33:22Z",
+  "attempt": 1,
+  "target": "grok",
+  "action": "task_dispatch",
+  "payload": {
+    "title": "W1-C synthetic dispatch test (dry-run validation)",
+    "summary": "Single synthetic payload for W1-C workflow verification; no real task content.",
+    "ref_branch": "dispatch/trigger",
+    "ref_commit": "07a5cbaff6f70e1a4fc92c14c87b8bf67ee061da",
+    "notes": "To be pushed ONLY under an explicit future GPT authorization (W1-C)."
+  }
+}
