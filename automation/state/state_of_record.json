@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "updated_at": "2026-12-02T00:25:00Z",
+  "updated_at": "2026-12-03T00:52:05Z",
   "authority": "GPT-WB-20261202-03",
-  "last_update_authority": "GPT-WB-20261202-17",
+  "last_update_authority": "GPT-20261203-24-C-10",
   "scope": "test branch automation/v24-review-integration; NOT deployed; production facts below are read-only references",
   "production": {
     "branch": "main",
@@ -38,12 +38,29 @@
     "workflow": ".github/workflows/ai-team-poll.yml",
     "workflow_blob_sha": "209dfc7e59d945f2d5e932abba59b90420778351",
     "schedule_cron_utc": "3,13,23,33,43,53 * * * *",
-    "observed_at": "2026-12-02T00:20:35Z",
-    "observed_schedule_runs_as_of": "2026-12-02T00:20:35Z",
-    "observed_schedule_run_count": 4,
-    "observed_schedule_run_numbers": [204, 205, 212, 218],
-    "observed_schedule_run_conclusions": "all completed, conclusion=success, all against main HEAD 24b59e4c",
-    "observed_zero_write_evidence": "main automation/state/queue.json still version 26 (blob 4222bdc160ecb207431840f7e5c4722fbe34b2fc) at observation time; every observed schedule run ended with zero queue/state writes",
+    "observed_at": "2026-12-03T00:40:00Z",
+    "observed_schedule_runs_as_of": "2026-12-03T00:40:00Z",
+    "observed_schedule_run_count": 16,
+    "observed_schedule_run_numbers": [
+      204,
+      205,
+      212,
+      218,
+      219,
+      235,
+      242,
+      243,
+      244,
+      245,
+      246,
+      247,
+      248,
+      249,
+      250,
+      251
+    ],
+    "observed_schedule_run_conclusions": "16 runs, all completed, conclusion=success, all against main HEAD 24b59e4c; latest run_number 251 (id 47004855842, 2026-12-03T00:37:54Z)",
+    "observed_zero_write_evidence": "main automation/state/queue.json still version 26 (blob 4222bdc160ecb207431840f7e5c4722fbe34b2fc) and main automation/state/review.json still empty (blob 5112eb11462fe2968325296c95a8501b654ad434) at observation time (2026-12-03T00:40:00Z), both blobs unchanged; run logs were NOT inspected run-by-run, therefore zero queue/state writes cannot be asserted for each of the 16 runs - only the end-state consistency of queue.json/review.json is attested",
     "observation_freshness_max_hours": 24,
     "d1_status": "UI-disable route approved (GPT-WB-20261202-17); user action pending until F6 new-commit CI completes with no in-flight runs",
     "risk_ref": "D1"
@@ -86,6 +103,7 @@
     "Protocol invariants (I1-I14, CAS, lease ladder 7200+12*600=14400) stay hardcoded in code/tests and never expire.",
     "v2.3 historical texts are preserved verbatim (no retrospective rewrite); conflicts are resolved by the LATEST top status block plus this file.",
     "F6 (GPT-WB-20261202-17): CONFIG.md stale '未部署' claims are annotated in place (8 sites + 1 top-block downgrade, marker [F6-订正 2026-12-02]); verbatim originals preserved (C6 precedent).",
-    "C-9 (GPT-WB-20261202-17): Muse polling accepted the observation-expiry alert duty above; pre-merge state refreshes are limited to the test branch - main writes still require separate authorization."
+    "C-9 (GPT-WB-20261202-17): Muse polling accepted the observation-expiry alert duty above; pre-merge state refreshes are limited to the test branch - main writes still require separate authorization.",
+    "State refresh APPLIED 2026-12-03T00:52:05Z by WorkBuddy on branch automation/v24-review-integration under GPT-20261203-24-C-10, from the draft in the GPT-20261203-24-C-09 read-only re-verification (archived at commit 115236ee, branch docs/gpt-muse-20261202-11-review); observation time kept at the real collection time 2026-12-03T00:40:00Z; schedule runs re-observed (16 total, 12 new since 2026-12-02T00:20:35Z); run logs were not inspected run-by-run - zero-write is attested only via unchanged queue.json/review.json end-state, not per-run"
   ]
 }
