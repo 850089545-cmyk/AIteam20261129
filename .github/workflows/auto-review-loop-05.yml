@@ -1,0 +1,96 @@
+name: Isolated durable review LOOP-05
+run-name: AI-TEAM-LOOP-05 durable review
+on:
+  push:
+    branches: ['test/auto-review-loop-05-ledger']
+    paths-ignore: ['synthetic-state/**']
+permissions:
+  contents: write
+concurrency:
+  group: isolated-durable-review-loop-05
+  cancel-in-progress: false
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify or claim isolated synthetic task and record outcome
+        shell: bash
+        env:
+          GH_API_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          from datetime import datetime, timezone
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          repo = "850089545-cmyk/AIteam20261129"
+          branch = "test/auto-review-loop-05-ledger"
+          task = "AI-TEAM-LOOP-05"
+          if os.environ["GITHUB_REPOSITORY"].lower() != repo.lower() or os.environ["GITHUB_REF"] != "refs/heads/" + branch:
+              raise SystemExit("Ref refused: isolated test branch only")
+          run = os.environ["GITHUB_RUN_ID"]
+
+          def request(path, body=None):
+              headers = {
+                  "Authorization": "Bearer " + os.environ["GH_API_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+              }
+              url = "https://api.github.com/repos/" + repo + "/contents/synthetic-state/" + task + "/" + path
+              if body is None:
+                  url += "?" + urlencode({"ref": branch})
+              req = Request(url, data=None if body is None else json.dumps(body).encode(), headers=headers, method="GET" if body is None else "PUT")
+              with urlopen(req, timeout=15) as resp:
+                  return json.load(resp)
+
+          def read(path):
+              try:
+                  data = request(path)
+              except HTTPError as e:
+                  if e.code == 404:
+                      return None
+                  raise
+              return json.loads(base64.b64decode(data["content"]))
+
+          def create(path, data):
+              contents = json.dumps(data, sort_keys=True) + "\n"
+              return request(path, {"branch": branch, "message": "test: persist " + task + " " + path, "content": base64.b64encode(contents.encode()).decode()})
+
+          def now():
+              return datetime.now(timezone.utc).isoformat()
+
+          def check_duplicate(previous):
+              assert previous["synthetic_only"] is True and previous["task_id"] == task and previous["state"] == "completed"
+              assert previous["run_id"] != run and previous["verdict"] == "not_all_pass"
+              print("DUPLICATE_SKIPPED " + json.dumps({"task_id": task, "prior_run": previous["run_id"], "verdict": previous["verdict"]}, sort_keys=True))
+
+          previous = read("result.json")
+          if previous is not None:
+              check_duplicate(previous)
+              raise SystemExit(0)
+
+          if read("claim.json") is not None:
+              raise SystemExit("Existing claim without committed result: stop for recovery; do not re-review")
+
+          claim = {"task_id": task, "synthetic_only": True, "run_id": run, "state": "claimed", "claimed_at_utc": now(), "source_sha": os.environ["GITHUB_SHA"]}
+          try:
+              create("claim.json", claim)
+          except HTTPError as e:
+              if e.code in (409, 422):
+                  previous = read("result.json")
+                  if previous is not None:
+                      check_duplicate(previous)
+                      raise SystemExit(0)
+              raise
+
+          fixture = [True, True, False, True]
+          passed, total = sum(fixture), len(fixture)
+          result = dict(claim, state="completed", passed=passed, total=total, verdict="all_pass" if passed == total else "not_all_pass", completed_at_utc=now())
+          receipt = create("result.json", result)
+          print("REVIEW_COMMITTED " + json.dumps(result, sort_keys=True) + " receipt_commit=" + receipt["commit"]["sha"])
+          PY
