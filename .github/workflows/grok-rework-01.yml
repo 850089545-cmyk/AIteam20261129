@@ -2,7 +2,7 @@ name: Grok Rework 01 isolated test
 on:
   push:
     branches: [test/grok-handoff-01]
-    paths: [synthetic-dispatch/GROK-REWORK-01.ready]
+    paths: [synthetic-dispatch/GROK-REWORK-01-enabled.ready]
 permissions:
   contents: read
 concurrency:
@@ -25,7 +25,7 @@ jobs:
           GROK_WEBHOOK_TOKEN: ${{ secrets.GROK_WEBHOOK_TOKEN }}
         run: |
           set -eu
-          api="repos/${GITHUB_REPOSITORY}/contents/synthetic-dispatch/GROK-REWORK-01.ready"
+          api="repos/${GITHUB_REPOSITORY}/contents/synthetic-dispatch/GROK-REWORK-01-enabled.ready"
           before=$(gh api --include "${api}?ref=${BEFORE_SHA}" 2>/dev/null | head -n 1 || true)
           if ! [[ "$before" =~ ^HTTP/[^[:space:]]+[[:space:]]404([[:space:]]|$) ]]; then
             echo "MARKER_NOT_NEW"; exit 1
@@ -36,7 +36,7 @@ jobs:
           if ! [[ "$GROK_WEBHOOK_URL" == https://* && "$GROK_WEBHOOK_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
             echo "TEST_CREDENTIALS_MISSING_OR_INVALID"; exit 1
           fi
-          payload='{"task_id":"GROK-HANDOFF-01","correlation_id":"WB-REWORK-01-V2-REVISION","nonce":"81db9c67-ed8b-48e2-9a45-a84683f94036"}'
+          payload='{"task_id":"GROK-HANDOFF-01","correlation_id":"WB-REWORK-01-V2-REVISION","nonce":"df95fe8e-ccaf-49f3-afdc-bcae717d2498"}'
           case "$GROK_WEBHOOK_URL" in https://?*) ;; *) echo "CONFIG_URL_MISSING_OR_INVALID"; exit 1;; esac
           if [ -z "$GROK_WEBHOOK_TOKEN" ]; then echo "CONFIG_TOKEN_MISSING"; exit 1; fi
           if ! code=$(curl --silent --proto '=https' --request POST --max-time 30 --retry 0 \
