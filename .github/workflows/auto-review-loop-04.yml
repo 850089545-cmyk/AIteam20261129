@@ -1,0 +1,74 @@
+name: Isolated automatic review LOOP-04
+run-name: AI-TEAM-LOOP-04 synthetic review
+on:
+  push:
+    branches: ['test/auto-review-loop-04-dedup']
+concurrency:
+  group: isolated-synthetic-review-loop-04
+  cancel-in-progress: false
+permissions:
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check prior completed result for this task
+        id: dedup
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          response="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name=AI-TEAM-LOOP-04-result -F per_page=100)"
+          existing="$(jq -r --arg branch "$GITHUB_REF_NAME" '[.artifacts[] | select(.name == "AI-TEAM-LOOP-04-result" and .expired == false and .workflow_run.head_branch == $branch) | .workflow_run.id] | first // empty' <<< "$response")"
+          if [[ -n "$existing" ]]; then
+            printf 'skip=true\n' >> "$GITHUB_OUTPUT"
+            printf 'DUPLICATE_SKIPPED task_id=AI-TEAM-LOOP-04 prior_run=%s\n' "$existing"
+          else
+            printf 'skip=false\n' >> "$GITHUB_OUTPUT"
+            printf 'NO_PRIOR_RESULT task_id=AI-TEAM-LOOP-04\n'
+          fi
+      - name: Claim synthetic task and review fixture
+        if: steps.dedup.outputs.skip == 'false'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timezone
+          import json
+          import os
+          from pathlib import Path
+
+          def now():
+              return datetime.now(timezone.utc).isoformat()
+
+          claimed_at = now()
+          fixture = [True, True, False, True]
+          passed = sum(fixture)
+          total = len(fixture)
+          verdict = "all_pass" if passed == total else "not_all_pass"
+          report = {
+              "task_id": "AI-TEAM-LOOP-04",
+              "synthetic_only": True,
+              "event": os.environ["GITHUB_EVENT_NAME"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "commit_sha": os.environ["GITHUB_SHA"],
+              "claimed_at_utc": claimed_at,
+              "review_completed_at_utc": now(),
+              "passed": passed,
+              "total": total,
+              "verdict": verdict,
+          }
+          result = json.dumps(report, sort_keys=True)
+          (Path(os.environ["RUNNER_TEMP"]) / "review-result.json").write_text(result + "\n", encoding="utf-8")
+          print(result)
+          PY
+      - name: Save synthetic receipt
+        if: steps.dedup.outputs.skip == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AI-TEAM-LOOP-04-result
+          path: ${{ runner.temp }}/review-result.json
+          if-no-files-found: error
+          retention-days: 3
