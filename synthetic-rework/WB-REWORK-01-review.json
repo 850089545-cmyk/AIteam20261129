@@ -1,0 +1,7 @@
+{
+  "task_id": "WB-REWORK-01",
+  "reviewed_version": 1,
+  "decision": "REJECTED_TEST",
+  "reason": "17 + 25 is 42, not 41",
+  "requested_version": 2
+}
