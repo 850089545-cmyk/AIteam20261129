@@ -1,0 +1,57 @@
+name: WB-E2E-01 isolated automatic review
+run-name: WB-E2E-01 rules review of WorkBuddy result
+on:
+  push:
+    branches: ['test/wb-e2e-01-auto-review']
+permissions: {}
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read pinned WorkBuddy submission and run rule checks
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime, hashlib, json, os
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          repo = '850089545-cmyk/AIteam20261129'
+          source_commit = 'ed2255b0c1a6b2ac467bc755573b1d295b7176f4'
+          if os.environ['GITHUB_REPOSITORY'].lower() != repo.lower() or os.environ['GITHUB_REF'] != 'refs/heads/test/wb-e2e-01-auto-review':
+              raise SystemExit('Isolated ref only')
+          url = f'https://raw.githubusercontent.com/{repo}/{source_commit}/synthetic-results/WB-E2E-01.json'
+          started = datetime.datetime.now(datetime.timezone.utc).isoformat()
+          with urlopen(url, timeout=15) as response:
+              raw = response.read(4097)
+          if len(raw) > 4096 or hashlib.sha1(f'blob {len(raw)}'.encode() + bytes([0]) + raw).hexdigest() != '6c6269c92991d0e0351a69e46c67266f4d0f75a5':
+              raise SystemExit('Pinned result digest mismatch')
+          data = json.loads(raw)
+          checks = {
+              'schema_exact': type(data) is dict and set(data) == {'task_id', 'status', 'result'},
+              'task_id_matches': data.get('task_id') == 'WB-E2E-01',
+              'completed_test': data.get('status') == 'COMPLETED_TEST',
+              'arithmetic_valid': type(data.get('result')) is int and data['result'] == 17 + 25,
+          }
+          outcome = {
+              'task_id': 'WB-E2E-01',
+              'review_type': 'synthetic_rules_only',
+              'source_commit': source_commit,
+              'run_id': os.environ['GITHUB_RUN_ID'],
+              'started_at_utc': started,
+              'completed_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              'checks': checks,
+              'verdict': 'PASS' if all(checks.values()) else 'FAIL',
+          }
+          result = json.dumps(outcome, sort_keys=True)
+          (Path(os.environ['RUNNER_TEMP']) / 'review-receipt.json').write_text(result + '\n', encoding='utf-8')
+          print(result)
+          PY
+      - name: Store review receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WB-E2E-01-review-receipt
+          path: ${{ runner.temp }}/review-receipt.json
+          if-no-files-found: error
+          retention-days: 3
