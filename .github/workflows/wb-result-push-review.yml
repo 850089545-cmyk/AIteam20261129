@@ -1,0 +1,63 @@
+name: WorkBuddy submission push review
+run-name: WB-E2E-01 review triggered by submitted result
+on:
+  push:
+    branches: ['test/workbuddy-result-handoff']
+    paths: ['synthetic-results/WB-E2E-01-trigger.json']
+permissions: {}
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read result from triggering commit and apply rules
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, re
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          repo = '850089545-cmyk/AIteam20261129'
+          commit = os.environ['GITHUB_SHA']
+          filename = 'synthetic-results/WB-E2E-01-trigger.json'
+          if (os.environ['GITHUB_REPOSITORY'].lower() != repo.lower()
+              or os.environ['GITHUB_REF'] != 'refs/heads/test/workbuddy-result-handoff'
+              or os.environ['GITHUB_EVENT_NAME'] != 'push'
+              or not re.fullmatch('[0-9a-f]{40}', commit)):
+              raise SystemExit('Isolated push only')
+          started = datetime.datetime.now(datetime.timezone.utc).isoformat()
+          with urlopen(f'https://raw.githubusercontent.com/{repo}/{commit}/{filename}', timeout=15) as response:
+              raw = response.read(4097)
+          if len(raw) > 4096:
+              raise SystemExit('Result too large for synthetic trial')
+          payload = json.loads(raw)
+          fields = payload if type(payload) is dict else {}
+          checks = {
+              'schema_exact': set(fields) == {'task_id', 'status', 'result'},
+              'task_id_matches': fields.get('task_id') == 'WB-E2E-01',
+              'completed_test': fields.get('status') == 'COMPLETED_TEST',
+              'arithmetic_valid': type(fields.get('result')) is int and fields.get('result') == 17 + 25,
+          }
+          receipt = {
+              'task_id': 'WB-E2E-01',
+              'event': os.environ['GITHUB_EVENT_NAME'],
+              'run_id': os.environ['GITHUB_RUN_ID'],
+              'source_commit': commit,
+              'source_path': filename,
+              'checks': checks,
+              'started_at_utc': started,
+              'completed_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              'verdict': 'PASS' if all(checks.values()) else 'FAIL',
+          }
+          out = json.dumps(receipt, sort_keys=True)
+          (Path(os.environ['RUNNER_TEMP']) / 'review-receipt.json').write_text(out + '\n', encoding='utf-8')
+          print(out)
+          PY
+      - name: Record rule review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WB-E2E-01-push-review
+          path: ${{ runner.temp }}/review-receipt.json
+          retention-days: 3
+          if-no-files-found: error
