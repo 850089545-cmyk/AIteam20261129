@@ -1,0 +1,8 @@
+{
+  "task_id": "GROK-HANDOFF-01",
+  "reviewed_version": 1,
+  "reviewed_issue": 11,
+  "decision": "REJECTED_TEST_FOR_REVISION",
+  "requested_version": 2,
+  "reason": "Synthetic revision criterion: the correct result 42 did not include the GitHub source file blob SHA. Report the SHA obtained directly from GitHub metadata; retain the original result and status."
+}
