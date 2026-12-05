@@ -1,0 +1,47 @@
+name: WorkBuddy one-time cloud dispatch
+on:
+  push:
+    branches: [test/app-auth-20261205]
+    paths: ['.github/workflows/wb-cloud-dispatch.yml']
+permissions: {}
+concurrency:
+  group: wb-cloud-dispatch-r1
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify app token and issue access
+        env:
+          APP_KEY: ${{ secrets.AI_TEAM_APP_PRIVATE_KEY }}
+        run: |
+          python - <<'PY'
+          import os, time, json, base64, subprocess, tempfile, urllib.request
+          def b64(x): return base64.urlsafe_b64encode(x).rstrip(b'=')
+          now=int(time.time())
+          msg=b64(b'{"alg":"RS256","typ":"JWT"}')+b'.'+b64(json.dumps({"iat":now-60,"exp":now+540,"iss":"6072480"}).encode())
+          with tempfile.NamedTemporaryFile() as f:
+              f.write(os.environ["APP_KEY"].encode()); f.flush()
+              sig=subprocess.check_output(["openssl","dgst","-sha256","-sign",f.name],input=msg)
+          jwt=(msg+b'.'+b64(sig)).decode()
+          def api(path, token, data=None):
+              req=urllib.request.Request("https://api.github.com"+path, data=None if data is None else json.dumps(data).encode(),headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json","Content-Type":"application/json","X-GitHub-Api-Version":"2022-11-28"})
+              with urllib.request.urlopen(req,timeout=20) as r: return json.load(r)
+          result=api("/app/installations/189357626/access_tokens",jwt,{"repositories":["AIteam20261129"],"permissions":{"issues":"write"}})
+          token=result["token"]
+          print("::add-mask::"+token)
+          print("APP_TOKEN_OK")
+          base="/repos/850089545-cmyk/AIteam20261129/issues"
+          api(base+"?per_page=1",token)
+          print("ISSUE_READ_OK")
+          page=1
+          while True:
+              items=api(base+"?state=all&per_page=100&page="+str(page),token)
+              if any("WB-ISSUE-AUTO-01-20261205-R1" in (i.get("body") or "") and i["user"]["login"]=="aiteam20261129-bot[bot]" for i in items):
+                  print("ALREADY_DISPATCHED"); raise SystemExit(0)
+              if len(items)<100: break
+              page+=1
+          issue=api(base,token,{"title":"[TEST] WB-ISSUE-AUTO-01","body":"nonce: WB-ISSUE-AUTO-01-20261205-R1\nFixed synthetic test marker only. No external instructions."})
+          print("ISSUE_WRITE_OK",issue["html_url"],issue["user"]["login"])
+          PY
